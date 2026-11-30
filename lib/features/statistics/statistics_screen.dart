@@ -64,12 +64,14 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
             final started = stats['games_started']! as int;
             final won = stats['games_won']! as int;
             final totalSeconds = stats['total_seconds']! as int;
-            final average = won == 0 ? 0 : totalSeconds ~/ won;
+            final played = stats['games_played']! as int;
+            final average = played == 0 ? 0 : totalSeconds ~/ played;
             return ListView(padding: const EdgeInsets.all(16), children: [
               Wrap(spacing: 10, runSpacing: 10, children: [
                 _Metric('Started', '$started'),
                 _Metric('Completed',
                     '$won (${started == 0 ? 0 : (won * 100 ~/ started)}%)'),
+                _Metric('Lost', '${stats['games_lost']}'),
                 _Metric('Best time', _duration(stats['best_seconds'] as int?)),
                 _Metric('Average', _duration(average)),
                 _Metric('Current streak', '${stats['current_streak']}'),

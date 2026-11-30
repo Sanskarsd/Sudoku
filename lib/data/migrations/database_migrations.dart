@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:sqflite/sqflite.dart';
 
 class DatabaseMigrations {
@@ -7,13 +9,15 @@ class DatabaseMigrations {
       saved_at TEXT NOT NULL,
       payload TEXT NOT NULL,
       completed INTEGER NOT NULL DEFAULT 0,
-      daily_date TEXT
+      daily_date TEXT,
+      outcome TEXT
     )''');
     await db.execute('''CREATE TABLE stats(
       id INTEGER PRIMARY KEY CHECK(id = 1),
       games_started INTEGER NOT NULL DEFAULT 0,
       games_played INTEGER NOT NULL DEFAULT 0,
       games_won INTEGER NOT NULL DEFAULT 0,
+      games_lost INTEGER NOT NULL DEFAULT 0,
       best_seconds INTEGER,
       total_seconds INTEGER NOT NULL DEFAULT 0,
       hints_used INTEGER NOT NULL DEFAULT 0,
@@ -89,6 +93,64 @@ class DatabaseMigrations {
         completed INTEGER NOT NULL DEFAULT 0,
         completed_game_id INTEGER
       )''');
+    }
+    if (oldVersion < 3) {
+      await db.execute('ALTER TABLE games ADD COLUMN outcome TEXT');
+      await db.execute(
+          'ALTER TABLE stats ADD COLUMN games_lost INTEGER NOT NULL DEFAULT 0');
+      await db.execute('''
+        UPDATE games SET outcome = 'won'
+        WHERE id IN (SELECT game_id FROM completion_records)
+      ''');
+
+      // Older completed rows without a result record are ambiguous. Mark only
+      // rows whose saved payload explicitly records game over as losses.
+      final endedGames = await db.query(
+        'games',
+        columns: ['id', 'payload'],
+        where: 'completed = 1 AND outcome IS NULL',
+      );
+      var recoveredLosses = 0;
+      var recoveredSeconds = 0;
+      var recoveredHints = 0;
+      var recoveredMistakes = 0;
+      for (final game in endedGames) {
+        try {
+          final payload = jsonDecode(game['payload']! as String);
+          if (payload is Map && payload['gameOver'] == true) {
+            final updated = await db.update('games', {'outcome': 'lost'},
+                where: 'id = ?', whereArgs: [game['id']]);
+            if (updated > 0) {
+              recoveredLosses++;
+              final seconds = payload['elapsed'];
+              final hints = payload['hints'];
+              final mistakes = payload['mistakes'];
+              if (seconds is num) recoveredSeconds += seconds.toInt();
+              if (hints is num) recoveredHints += hints.toInt();
+              if (mistakes is num) recoveredMistakes += mistakes.toInt();
+            }
+          }
+        } on FormatException {
+          // Keep unparseable historical rows unchanged rather than guessing.
+        }
+      }
+      if (recoveredLosses > 0) {
+        await db.rawUpdate('''
+          UPDATE stats
+          SET games_played = games_played + ?,
+              games_lost = games_lost + ?,
+              total_seconds = total_seconds + ?,
+              hints_used = hints_used + ?,
+              mistakes_made = mistakes_made + ?
+          WHERE id = 1
+        ''', [
+          recoveredLosses,
+          recoveredLosses,
+          recoveredSeconds,
+          recoveredHints,
+          recoveredMistakes,
+        ]);
+      }
     }
   }
 }

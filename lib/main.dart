@@ -16,6 +16,7 @@ Future<void> main() async {
   initialGameSettings = GameSettings(
     highlightMistakes: preferences.getBool('highlight_mistakes') ?? true,
     automaticNotes: preferences.getBool('automatic_notes') ?? true,
+    showCandidates: preferences.getBool('show_candidates') ?? false,
     timerEnabled: preferences.getBool('timer_enabled') ?? true,
     mistakeLimit: preferences.getInt('mistake_limit'),
   );

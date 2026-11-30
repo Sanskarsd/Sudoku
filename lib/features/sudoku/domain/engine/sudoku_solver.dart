@@ -47,8 +47,18 @@ class SudokuSolver {
     return true;
   }
 
-  List<int> candidates(List<List<int>> b, int r, int c) =>
-      config.digits.where((v) => isAllowed(b, r, c, v)).toList();
+  List<int> candidates(List<List<int>> b, int r, int c) {
+    if (b.length != config.size ||
+        b.any((row) => row.length != config.size) ||
+        r < 0 ||
+        r >= config.size ||
+        c < 0 ||
+        c >= config.size ||
+        b[r][c] != 0) {
+      return const [];
+    }
+    return config.digits.where((v) => isAllowed(b, r, c, v)).toList();
+  }
 
   bool solve(List<List<int>> board, {Random? random}) {
     if (!isValid(board)) return false;

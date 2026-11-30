@@ -7,23 +7,30 @@ class SudokuRepository {
   SudokuRepository(this.database);
   final LocalDatabase database;
 
-  Future<int> save(Map<String, Object?> game,
-      {int? id, bool completed = false}) async {
+  Future<int> save(Map<String, Object?> game, {int? id}) async {
     final db = await database.database;
     final now = DateTime.now().toIso8601String();
     final dailyDate = game['dailyDate'] as String?;
     final row = {
       'saved_at': now,
       'payload': jsonEncode(game),
-      'completed': completed ? 1 : 0,
       'daily_date': dailyDate,
     };
     if (id != null) {
-      await db.update('games', row, where: 'id = ?', whereArgs: [id]);
+      final updated = await db.update('games', row,
+          where: 'id = ? AND outcome IS NULL', whereArgs: [id]);
+      if (updated == 0) {
+        throw StateError(
+            'Game $id no longer exists or already has an outcome.');
+      }
       return id;
     }
     return db.transaction((txn) async {
-      final newId = await txn.insert('games', row);
+      final newId = await txn.insert('games', {
+        ...row,
+        'completed': 0,
+        'outcome': null,
+      });
       await txn.rawUpdate(
           'UPDATE stats SET games_started = games_started + 1 WHERE id = 1');
       if (dailyDate != null) {
@@ -58,7 +65,7 @@ class SudokuRepository {
     return {...payload, '_gameId': rows.first['id']};
   }
 
-  Future<void> recordCompletion({
+  Future<bool> recordCompletion({
     required int gameId,
     required int seconds,
     required int mode,
@@ -69,19 +76,21 @@ class SudokuRepository {
     required Map<String, Object?> payload,
   }) async {
     final db = await database.database;
-    await db.transaction((txn) async {
-      await txn.update(
+    return db.transaction<bool>((txn) async {
+      final claimed = await txn.update(
         'games',
         {
           'saved_at': DateTime.now().toIso8601String(),
           'payload': jsonEncode(payload),
           'completed': 1,
           'daily_date': dailyDate,
+          'outcome': 'won',
         },
-        where: 'id = ?',
+        where: 'id = ? AND outcome IS NULL',
         whereArgs: [gameId],
       );
-      final inserted = await txn.insert(
+      if (claimed == 0) return false;
+      await txn.insert(
         'completion_records',
         {
           'game_id': gameId,
@@ -93,14 +102,7 @@ class SudokuRepository {
           'mistakes': mistakes,
           'daily_date': dailyDate,
         },
-        conflictAlgorithm: ConflictAlgorithm.ignore,
       );
-      final alreadyRecorded = await txn.query('completion_records',
-          where: 'game_id = ?', whereArgs: [gameId], columns: ['id']);
-      if (alreadyRecorded.isEmpty || inserted == 0) return;
-      await txn.update('games', {'completed': 1},
-          where: 'id = ?', whereArgs: [gameId]);
-
       final rows = await txn.query('stats', where: 'id = 1', limit: 1);
       final stats = rows.single;
       final now = DateTime.now();
@@ -137,7 +139,56 @@ class SudokuRepository {
             'daily_challenges', {'completed': 1, 'completed_game_id': gameId},
             where: 'challenge_date = ?', whereArgs: [dailyDate]);
       }
+      return true;
     });
+  }
+
+  Future<bool> recordLoss({
+    required int gameId,
+    required int seconds,
+    required int hints,
+    required int mistakes,
+    String? dailyDate,
+    required Map<String, Object?> payload,
+  }) async {
+    final db = await database.database;
+    return db.transaction<bool>((txn) async {
+      final claimed = await txn.update(
+        'games',
+        {
+          'saved_at': DateTime.now().toIso8601String(),
+          'payload': jsonEncode(payload),
+          'completed': 1,
+          'daily_date': dailyDate,
+          'outcome': 'lost',
+        },
+        where: 'id = ? AND outcome IS NULL',
+        whereArgs: [gameId],
+      );
+      if (claimed == 0) return false;
+      await txn.rawUpdate('''
+        UPDATE stats
+        SET games_played = games_played + 1,
+            games_lost = games_lost + 1,
+            total_seconds = total_seconds + ?,
+            hints_used = hints_used + ?,
+            mistakes_made = mistakes_made + ?
+        WHERE id = 1
+      ''', [seconds, hints, mistakes]);
+      return true;
+    });
+  }
+
+  Future<String?> gameOutcome(int gameId) async {
+    final rows = await (await database.database).query(
+      'games',
+      columns: ['outcome'],
+      where: 'id = ?',
+      whereArgs: [gameId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return rows.single['outcome'] as String?;
   }
 
   Future<Map<String, Object?>> statistics() async {

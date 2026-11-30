@@ -65,6 +65,17 @@ class SettingsScreen extends ConsumerWidget {
             _save('automatic_notes', value);
           },
         ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          value: settings.showCandidates,
+          title: const Text('Show calculated candidates'),
+          subtitle: const Text('Display legal values in empty cells'),
+          onChanged: (value) {
+            ref.read(gameSettingsProvider.notifier).state =
+                settings.copyWith(showCandidates: value);
+            _save('show_candidates', value);
+          },
+        ),
         DropdownButtonFormField<int?>(
           initialValue: settings.mistakeLimit,
           decoration: const InputDecoration(labelText: 'Mistake limit'),

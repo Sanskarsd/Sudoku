@@ -712,6 +712,9 @@ class _GameScreenState extends ConsumerState<GameScreen>
       }
       gameOutcome = outcome;
       if (outcome == 'won') {
+        // Release the result-recording guard before the results UI offers
+        // actions such as restarting this same puzzle.
+        resultRecording = false;
         await _showWin();
       } else {
         _showMessage('This game already has a recorded loss.');
@@ -759,14 +762,26 @@ class _GameScreenState extends ConsumerState<GameScreen>
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        title: const Text('Game over'),
-        content: Text('You reached the $mistakes mistake limit.'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Done'))
-        ],
+      builder: (context) => _ResultDialog(
+        won: false,
+        configLabel: config.label,
+        difficultyLabel: _title(difficulty.name),
+        time: _time(),
+        hints: hints,
+        mistakes: mistakes,
+        message: 'You reached the $mistakes mistake limit.',
+        onPlayAgain: () {
+          Navigator.pop(context);
+          unawaited(_restartPuzzle());
+        },
+        onHome: () {
+          Navigator.pop(context);
+          if (mounted) context.go('/');
+        },
+        onStatistics: () {
+          Navigator.pop(context);
+          if (mounted) context.go('/statistics');
+        },
       ),
     );
   }
@@ -1113,18 +1128,46 @@ class _GameScreenState extends ConsumerState<GameScreen>
 
   Future<void> _showWin() async {
     if (!mounted) return;
+    var personalBest = false;
+    try {
+      final persisted = await _repository.progressSnapshot();
+      final overall = persisted['overall']! as Map<String, Object?>;
+      final bestSeconds = overall['best_seconds'] as int?;
+      personalBest = bestSeconds != null && bestSeconds == elapsed;
+    } catch (error, stackTrace) {
+      _reportPersistenceError(error, stackTrace);
+    }
+    if (!mounted) return;
     await showDialog<void>(
-        context: context,
-        builder: (context) => AlertDialog(
-                title: const Text('Puzzle complete!'),
-                content: Text(
-                    'Solved in ${_time()} with $mistakes mistakes and $hints hints.'),
-                actions: [
-                  TextButton(
-                      onPressed: () => Navigator.pop(context),
-                      child: const Text('Done'))
-                ]));
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => _ResultDialog(
+        won: true,
+        configLabel: config.label,
+        difficultyLabel: _title(difficulty.name),
+        time: _time(),
+        hints: hints,
+        mistakes: mistakes,
+        personalBest: personalBest,
+        message: 'Puzzle complete. Your result has been saved.',
+        onPlayAgain: () {
+          Navigator.pop(context);
+          unawaited(_restartPuzzle());
+        },
+        onHome: () {
+          Navigator.pop(context);
+          if (mounted) context.go('/');
+        },
+        onStatistics: () {
+          Navigator.pop(context);
+          if (mounted) context.go('/statistics');
+        },
+      ),
+    );
   }
+
+  static String _title(String value) =>
+      '${value[0].toUpperCase()}${value.substring(1)}';
 
   String _time() =>
       '${(elapsed ~/ 60).toString().padLeft(2, '0')}:${(elapsed % 60).toString().padLeft(2, '0')}';
@@ -1681,4 +1724,234 @@ class _GameScreenState extends ConsumerState<GameScreen>
       },
     );
   }
+}
+
+class _ResultDialog extends StatelessWidget {
+  const _ResultDialog({
+    required this.won,
+    required this.configLabel,
+    required this.difficultyLabel,
+    required this.time,
+    required this.hints,
+    required this.mistakes,
+    required this.message,
+    required this.onPlayAgain,
+    required this.onHome,
+    required this.onStatistics,
+    this.personalBest = false,
+  });
+
+  final bool won;
+  final bool personalBest;
+  final String configLabel;
+  final String difficultyLabel;
+  final String time;
+  final int hints;
+  final int mistakes;
+  final String message;
+  final VoidCallback onPlayAgain;
+  final VoidCallback onHome;
+  final VoidCallback onStatistics;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final semantic = context.sudokuColors;
+    final accent = won ? colors.primary : colors.error;
+    return Dialog(
+      insetPadding: const EdgeInsets.all(SudokuSpacing.lg),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460, maxHeight: 680),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(SudokuSpacing.xl),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TweenAnimationBuilder<double>(
+                tween: Tween(begin: .72, end: 1),
+                duration: const Duration(milliseconds: 420),
+                curve: Curves.easeOutBack,
+                builder: (context, scale, child) =>
+                    Transform.scale(scale: scale, child: child),
+                child: Container(
+                  width: 72,
+                  height: 72,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: won ? semantic.hintSurface : colors.errorContainer,
+                  ),
+                  child: Icon(
+                    won ? Icons.emoji_events_rounded : Icons.flag_rounded,
+                    size: 36,
+                    color: accent,
+                  ),
+                ),
+              ),
+              const SizedBox(height: SudokuSpacing.md),
+              Text(
+                won ? 'You won!' : 'Game over',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.headlineSmall,
+              ),
+              const SizedBox(height: SudokuSpacing.xs),
+              Text(
+                message,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+              ),
+              const SizedBox(height: SudokuSpacing.md),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: SudokuSpacing.xs,
+                runSpacing: SudokuSpacing.xs,
+                children: [
+                  _ResultTag(label: configLabel),
+                  _ResultTag(label: '$difficultyLabel difficulty'),
+                  if (personalBest)
+                    _ResultTag(
+                      label: 'Personal best',
+                      icon: Icons.stars_rounded,
+                      color: colors.tertiaryContainer,
+                      foreground: colors.onTertiaryContainer,
+                    ),
+                ],
+              ),
+              const SizedBox(height: SudokuSpacing.lg),
+              Row(
+                children: [
+                  Expanded(
+                    child: _ResultMetric(
+                      icon: Icons.timer_outlined,
+                      label: 'Time',
+                      value: time,
+                    ),
+                  ),
+                  const SizedBox(width: SudokuSpacing.sm),
+                  Expanded(
+                    child: _ResultMetric(
+                      icon: Icons.lightbulb_outline_rounded,
+                      label: 'Hints',
+                      value: '$hints',
+                    ),
+                  ),
+                  const SizedBox(width: SudokuSpacing.sm),
+                  Expanded(
+                    child: _ResultMetric(
+                      icon: Icons.error_outline_rounded,
+                      label: 'Mistakes',
+                      value: '$mistakes',
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: SudokuSpacing.xl),
+              AppFilledButton(
+                onPressed: onPlayAgain,
+                icon: Icons.replay_rounded,
+                child: const Text('Play again'),
+                expand: true,
+              ),
+              const SizedBox(height: SudokuSpacing.sm),
+              Row(
+                children: [
+                  Expanded(
+                    child: AppOutlinedButton(
+                      onPressed: onHome,
+                      icon: Icons.home_outlined,
+                      child: const Text('Home'),
+                      expand: true,
+                    ),
+                  ),
+                  const SizedBox(width: SudokuSpacing.sm),
+                  Expanded(
+                    child: AppOutlinedButton(
+                      onPressed: onStatistics,
+                      icon: Icons.insights_outlined,
+                      child: const Text('Statistics'),
+                      expand: true,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ResultTag extends StatelessWidget {
+  const _ResultTag({
+    required this.label,
+    this.icon,
+    this.color,
+    this.foreground,
+  });
+
+  final String label;
+  final IconData? icon;
+  final Color? color;
+  final Color? foreground;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: SudokuSpacing.md,
+        vertical: SudokuSpacing.xs,
+      ),
+      decoration: BoxDecoration(
+        color: color ?? scheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(SudokuRadii.circular),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 16, color: foreground ?? scheme.onSurface),
+            const SizedBox(width: SudokuSpacing.xs),
+          ],
+          Text(
+            label,
+            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  color: foreground ?? scheme.onSurface,
+                ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ResultMetric extends StatelessWidget {
+  const _ResultMetric({
+    required this.icon,
+    required this.label,
+    required this.value,
+  });
+
+  final IconData icon;
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) => AppCard(
+        padding: const EdgeInsets.symmetric(
+          horizontal: SudokuSpacing.xs,
+          vertical: SudokuSpacing.md,
+        ),
+        child: Column(
+          children: [
+            Icon(icon,
+                size: 18, color: Theme.of(context).colorScheme.onSurfaceVariant),
+            const SizedBox(height: SudokuSpacing.xs),
+            Text(value, style: Theme.of(context).textTheme.titleMedium),
+            Text(label, style: Theme.of(context).textTheme.labelSmall),
+          ],
+        ),
+      );
 }

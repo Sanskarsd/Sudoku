@@ -45,21 +45,27 @@ class SudokuGenerator {
           cells.add((r, c));
         }
       }
-      cells.shuffle(random);
+      if (requestedDifficulty == SudokuDifficulty.easy) {
+        cells
+          ..clear()
+          ..addAll(_easyRemovalOrder(config, random));
+      } else {
+        cells.shuffle(random);
+      }
       final clueFloor = _minimumClues(config, requestedDifficulty);
       var removed = 0;
+      var clueCount = config.size * config.size;
       for (final (r, c) in cells) {
-        if (initial.expand((row) => row).where((v) => v != 0).length <=
-                clueFloor ||
-            removed >= maxRemovals) {
-          break;
-        }
+        if (clueCount <= clueFloor || removed >= maxRemovals) break;
         final saved = initial[r][c];
         initial[r][c] = 0;
         if (solver.countSolutions(initial, limit: 2) == 1) {
           removed++;
+          clueCount--;
           final result = evaluator.evaluate(initial);
-          if (_matches(config, requestedDifficulty, result)) {
+          if (_matches(config, requestedDifficulty, result) &&
+              _meetsEasyRequirements(config, requestedDifficulty, initial,
+                  removed)) {
             if (_verify(config, solver, initial, solution)) {
               return SudokuPuzzle(
                 config: config,
@@ -79,6 +85,8 @@ class SudokuGenerator {
       // Test the bounded candidate at its final clue level as well.
       final result = evaluator.evaluate(initial);
       if (_matches(config, requestedDifficulty, result) &&
+          _meetsEasyRequirements(
+              config, requestedDifficulty, initial, removed) &&
           _verify(config, solver, initial, solution)) {
         return SudokuPuzzle(
           config: config,
@@ -97,8 +105,11 @@ class SudokuGenerator {
   }
 
   int _minimumClues(SudokuConfig config, SudokuDifficulty difficulty) {
-    if (config.mode == SudokuMode.mini) return 6;
     final total = config.size * config.size;
+    if (difficulty == SudokuDifficulty.easy) {
+      return total - _maximumEasyBlanks(config);
+    }
+    if (config.mode == SudokuMode.mini) return 6;
     final fraction = switch (difficulty) {
       SudokuDifficulty.easy => .58,
       SudokuDifficulty.medium => .40,
@@ -108,6 +119,90 @@ class SudokuGenerator {
     final theoreticalFloor =
         config.mode == SudokuMode.classic ? 17 : config.size;
     return max(theoreticalFloor, (total * fraction).round());
+  }
+
+  int _maximumEasyBlanks(SudokuConfig config) {
+    // Mini difficulty is intentionally not classified by score or technique.
+    if (config.mode == SudokuMode.mini) return config.size;
+    // Easy puzzles are classified below the evaluator's Medium score floor.
+    // Every required single placement costs at least one point.
+    final cells = config.size * config.size;
+    return max(0, (cells * thresholds.mediumScoreFraction).ceil() - 1);
+  }
+
+  int _minimumEasyBlanks(SudokuConfig config) => switch (config.mode) {
+        SudokuMode.mini => config.size,
+        SudokuMode.compact => 8,
+        SudokuMode.classic => 20,
+      };
+
+  bool _meetsEasyRequirements(
+    SudokuConfig config,
+    SudokuDifficulty difficulty,
+    List<List<int>> board,
+    int removed,
+  ) {
+    if (difficulty != SudokuDifficulty.easy) return true;
+    if (removed < _minimumEasyBlanks(config) ||
+        !_hasRequiredBlankCoverage(config, board)) {
+      return false;
+    }
+    return true;
+  }
+
+  bool _hasRequiredBlankCoverage(SudokuConfig config, List<List<int>> board) {
+    if (config.mode == SudokuMode.mini) {
+      for (var i = 0; i < config.size; i++) {
+        if (!board[i].contains(0) ||
+            !List.generate(config.size, (r) => board[r][i]).contains(0)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    for (var row = 0; row < config.size; row += config.boxRows) {
+      for (var column = 0; column < config.size; column += config.boxColumns) {
+        var hasBlank = false;
+        for (var r = row; r < row + config.boxRows; r++) {
+          for (var c = column; c < column + config.boxColumns; c++) {
+            if (board[r][c] == 0) hasBlank = true;
+          }
+        }
+        if (!hasBlank) return false;
+      }
+    }
+    return true;
+  }
+
+  List<(int, int)> _easyRemovalOrder(SudokuConfig config, Random random) {
+    final required = <(int, int)>[];
+    if (config.mode == SudokuMode.mini) {
+      final columns = List<int>.generate(config.size, (i) => i)
+        ..shuffle(random);
+      for (var row = 0; row < config.size; row++) {
+        required.add((row, columns[row]));
+      }
+    } else {
+      for (var row = 0; row < config.size; row += config.boxRows) {
+        for (var column = 0;
+            column < config.size;
+            column += config.boxColumns) {
+          required.add((
+            row + random.nextInt(config.boxRows),
+            column + random.nextInt(config.boxColumns),
+          ));
+        }
+      }
+    }
+    required.shuffle(random);
+    final remaining = <(int, int)>[];
+    for (var row = 0; row < config.size; row++) {
+      for (var column = 0; column < config.size; column++) {
+        if (!required.contains((row, column))) remaining.add((row, column));
+      }
+    }
+    remaining.shuffle(random);
+    return [...required, ...remaining];
   }
 
   bool _matches(

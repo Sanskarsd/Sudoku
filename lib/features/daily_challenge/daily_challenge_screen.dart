@@ -89,12 +89,29 @@ class _DailyChallengeScreenState extends State<DailyChallengeScreen> {
   Future<void> _start() async {
     setState(() => busy = true);
     try {
+      final repository = SudokuRepository(LocalDatabase.instance);
+      if (await repository.dailyCompleted(dateKey)) {
+        if (mounted) setState(() => completed = Future<bool>.value(true));
+        return;
+      }
+      final activeGame = await repository.activeDailyGame(dateKey);
+      if (activeGame != null) {
+        if (mounted) context.push('/game', extra: activeGame);
+        return;
+      }
       final puzzle = await GameScreen.createPuzzle(
         SudokuConfig.classic,
         SudokuDifficulty.easy,
         seed: seed,
       );
       if (!mounted) return;
+      // A second daily screen may have created the session while this puzzle
+      // was being generated. Reuse it rather than opening another challenge.
+      final concurrentlyCreated = await repository.activeDailyGame(dateKey);
+      if (concurrentlyCreated != null) {
+        if (mounted) context.push('/game', extra: concurrentlyCreated);
+        return;
+      }
       context.push('/game', extra: GameLaunch(puzzle, dateKey));
     } catch (error) {
       if (mounted) {

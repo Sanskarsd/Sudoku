@@ -2,10 +2,12 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import '../../../../data/database/local_database.dart';
 import '../../../../data/repositories/sudoku_repository.dart';
 import '../../../sudoku/domain/engine/sudoku_generator.dart';
 import '../../../sudoku/domain/engine/difficulty_evaluator.dart';
+import '../../../sudoku/domain/engine/technique_explainer.dart';
 import '../../../sudoku/domain/engine/sudoku_solver.dart';
 import '../../../sudoku/domain/models/sudoku_config.dart';
 import '../../../sudoku/domain/models/sudoku_puzzle.dart';
@@ -33,6 +35,8 @@ class GameLaunch {
   final String dailyDate;
 }
 
+enum _GameMenuAction { restart, abandon }
+
 class _GameSnapshot {
   _GameSnapshot.capture(
     List<List<int>> board,
@@ -48,6 +52,29 @@ class _GameSnapshot {
   final List<List<Set<int>>> notes;
   final int mistakes;
   final int hints;
+
+  Map<String, Object?> toJson() => {
+        'board': board,
+        'notes': notes
+            .map((row) => row.map((cell) => cell.toList()).toList())
+            .toList(),
+        'mistakes': mistakes,
+        'hints': hints,
+      };
+
+  factory _GameSnapshot.fromJson(Map<String, Object?> data) =>
+      _GameSnapshot.capture(
+        (data['board'] as List)
+            .map((row) => (row as List).cast<int>())
+            .toList(),
+        (data['notes'] as List)
+            .map((row) => (row as List)
+                .map((cell) => (cell as List).cast<int>().toSet())
+                .toList())
+            .toList(),
+        data['mistakes']! as int,
+        data['hints']! as int,
+      );
 }
 
 class GameScreen extends ConsumerStatefulWidget {
@@ -113,7 +140,11 @@ class _GameScreenState extends ConsumerState<GameScreen>
   int? puzzleSeed;
   String? gameOutcome;
   bool resultRecording = false;
-  Future<int>? pendingGameInsert;
+  bool exitDialogOpen = false;
+  bool controlDialogOpen = false;
+  bool redirectingToSavedDaily = false;
+  bool persistenceErrorVisible = false;
+  Future<void> saveTail = Future<void>.value();
   final undoStack = <_GameSnapshot>[];
   final redoStack = <_GameSnapshot>[];
   Timer? timer;
@@ -135,10 +166,14 @@ class _GameScreenState extends ConsumerState<GameScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     lifecycleActive = state == AppLifecycleState.resumed;
     if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive) {
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      _stopTimer();
       if (gameOutcome == null && !resultRecording) {
         unawaited(_saveWithFeedback());
       }
+    } else if (state == AppLifecycleState.resumed) {
+      _startTimer();
     }
     if (mounted) setState(() {});
   }
@@ -159,9 +194,20 @@ class _GameScreenState extends ConsumerState<GameScreen>
       elapsed = saved['elapsed']! as int;
       mistakes = saved['mistakes']! as int;
       hints = saved['hints']! as int;
-      finished = saved['finished']! as bool;
-      gameOver = saved['gameOver'] as bool? ?? false;
       gameOutcome = saved['outcome'] as String?;
+      gameOver = (saved['gameOver'] as bool? ?? false) ||
+          gameOutcome == 'lost';
+      final wasFinished = saved['finished'] as bool? ?? false;
+      finished =
+          gameOutcome != null || gameOver || (wasFinished && _isComplete());
+      paused = saved['paused'] as bool? ?? false;
+      noteMode = saved['noteMode'] as bool? ?? false;
+      final restoredSelection = saved['selected'] as int?;
+      selected = restoredSelection != null &&
+              restoredSelection >= 0 &&
+              restoredSelection < config.size * config.size
+          ? restoredSelection
+          : null;
       gameId = saved['_gameId'] as int?;
       dailyDate = saved['dailyDate'] as String?;
       puzzleSeed = saved['seed'] as int?;
@@ -174,6 +220,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
                       .cast<int>()
                       .toSet()
                   : <int>{}));
+      undoStack.addAll(_decodeHistory(saved['undo']));
+      redoStack.addAll(_decodeHistory(saved['redo']));
     } else {
       final p = widget.puzzle!;
       config = p.config;
@@ -186,21 +234,68 @@ class _GameScreenState extends ConsumerState<GameScreen>
       notes = List.generate(
           config.size, (_) => List.generate(config.size, (_) => <int>{}));
     }
-    if (!finished && ref.read(gameSettingsProvider).timerEnabled) {
-      timer = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (mounted && !paused && lifecycleActive && !finished) {
-          setState(() => elapsed++);
-        }
-      });
+    _startTimer();
+  }
+
+  void _startTimer() {
+    if (finished ||
+        gameOutcome != null ||
+        paused ||
+        resultRecording ||
+        !lifecycleActive ||
+        !ref.read(gameSettingsProvider).timerEnabled) {
+      return;
     }
+    timer?.cancel();
+    timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted &&
+          !paused &&
+          lifecycleActive &&
+          !finished &&
+          !resultRecording) {
+        setState(() => elapsed++);
+        unawaited(_saveWithFeedback());
+      }
+    });
+  }
+
+  void _stopTimer() {
+    timer?.cancel();
+    timer = null;
   }
 
   _GameSnapshot _snapshot() =>
       _GameSnapshot.capture(board, notes, mistakes, hints);
 
+  List<_GameSnapshot> _decodeHistory(Object? encoded) {
+    if (encoded == null) return <_GameSnapshot>[];
+    final history = (encoded as List)
+        .map((entry) => _GameSnapshot.fromJson(
+            Map<String, Object?>.from(entry as Map)))
+        .toList();
+    return history.where((snapshot) {
+      if (snapshot.board.length != config.size ||
+          snapshot.board.any((row) => row.length != config.size) ||
+          snapshot.notes.length != config.size ||
+          snapshot.notes.any((row) => row.length != config.size) ||
+          !SudokuSolver(config).isValid(snapshot.board)) {
+        return false;
+      }
+      for (var r = 0; r < config.size; r++) {
+        for (var c = 0; c < config.size; c++) {
+          if (initial[r][c] != 0 && snapshot.board[r][c] != initial[r][c]) {
+            return false;
+          }
+        }
+      }
+      return true;
+    }).toList();
+  }
+
   void _recordUndo(_GameSnapshot snapshot) {
     undoStack.add(snapshot);
     redoStack.clear();
+    unawaited(_saveWithFeedback());
   }
 
   bool _snapshotDiffers(_GameSnapshot before) {
@@ -223,53 +318,63 @@ class _GameScreenState extends ConsumerState<GameScreen>
         'solution': solution,
         'board': board,
         'notes': notes.map((r) => r.map((s) => s.toList()).toList()).toList(),
+        'undo': undoStack.map((snapshot) => snapshot.toJson()).toList(),
+        'redo': redoStack.map((snapshot) => snapshot.toJson()).toList(),
         'elapsed': elapsed,
         'mistakes': mistakes,
         'hints': hints,
         'finished': finished,
         'gameOver': gameOver,
         'outcome': gameOutcome,
+        'paused': paused,
+        'noteMode': noteMode,
+        'selected': selected,
         'dailyDate': dailyDate,
         'seed': puzzleSeed,
       };
   SudokuRepository get _repository =>
       widget.repository ?? SudokuRepository(LocalDatabase.instance);
 
-  Future<void> _save() async {
-    if (gameOutcome != null) return;
+  Future<void> _save() {
+    if (gameOutcome != null || redirectingToSavedDaily) {
+      return Future<void>.value();
+    }
     final payload = _serialize();
-    final pending = pendingGameInsert;
-    if (pending != null) {
-      gameId = await pending;
-      if (gameOutcome == null) {
-        await _repository.save(payload, id: gameId);
-      }
-      return;
-    }
-    final existingId = gameId;
-    if (existingId != null) {
-      await _repository.save(payload, id: existingId);
-      return;
-    }
-    final insert = _repository.save(payload);
-    pendingGameInsert = insert;
-    try {
-      gameId = await insert;
-    } finally {
-      pendingGameInsert = null;
-    }
+    final operation = saveTail.then((_) async {
+      if (gameOutcome != null) return;
+      gameId = await _repository.save(payload, id: gameId);
+    });
+    saveTail = operation.catchError((Object _) {});
+    return operation;
   }
 
   Future<void> _saveWithFeedback() async {
     try {
       await _save();
+      persistenceErrorVisible = false;
     } catch (error, stackTrace) {
+      final date = dailyDate;
+      if (date != null) {
+        try {
+          final existing = await _repository.activeDailyGame(date);
+          if (existing != null && existing['_gameId'] != gameId && mounted) {
+            redirectingToSavedDaily = true;
+            context.go('/game', extra: existing);
+            return;
+          }
+        } catch (lookupError, lookupStackTrace) {
+          _reportPersistenceError(lookupError, lookupStackTrace);
+          return;
+        }
+      }
       _reportPersistenceError(error, stackTrace);
     }
   }
 
   void _reportPersistenceError(Object error, StackTrace stackTrace) {
     if (mounted) {
+      if (persistenceErrorVisible) return;
+      persistenceErrorVisible = true;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Could not save game: $error')),
       );
@@ -285,8 +390,10 @@ class _GameScreenState extends ConsumerState<GameScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    timer?.cancel();
-    if (gameOutcome == null && !resultRecording) {
+    _stopTimer();
+    if (gameOutcome == null &&
+        !resultRecording &&
+        !redirectingToSavedDaily) {
       unawaited(_save().catchError((Object error, StackTrace stackTrace) {
         _reportPersistenceError(error, stackTrace);
       }));
@@ -345,15 +452,14 @@ class _GameScreenState extends ConsumerState<GameScreen>
             }
           }
         }
-        if (value != solution[r][c]) mistakes++;
         final limit = ref.read(gameSettingsProvider).mistakeLimit;
         if (limit != null && mistakes >= limit) {
           gameOver = true;
           finished = true;
-          timer?.cancel();
+          _stopTimer();
         } else if (_isComplete()) {
           finished = true;
-          timer?.cancel();
+          _stopTimer();
         }
       }
       if (_snapshotDiffers(before)) _recordUndo(before);
@@ -365,7 +471,184 @@ class _GameScreenState extends ConsumerState<GameScreen>
     }
   }
 
-  bool get _canEdit => !paused && !finished && !gameOver;
+  bool get _canEdit =>
+      gameOutcome == null &&
+      !paused &&
+      !finished &&
+      !gameOver &&
+      !resultRecording;
+  bool get _activeGame => gameOutcome == null && !finished && !gameOver;
+
+  Future<void> _requestExit() async {
+    if (resultRecording || controlDialogOpen) return;
+    if (!_activeGame) {
+      context.go('/');
+      return;
+    }
+    if (exitDialogOpen) return;
+    exitDialogOpen = true;
+    try {
+      final saveAndExit = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Leave this game?'),
+          content: const Text(
+              'Resume to keep playing, or save and exit to continue later.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Resume'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Save and Exit'),
+            ),
+          ],
+        ),
+      );
+      if (saveAndExit != true || !mounted) return;
+      try {
+        await _save();
+      } catch (error, stackTrace) {
+        _reportPersistenceError(error, stackTrace);
+        return;
+      }
+      if (mounted) context.go('/');
+    } finally {
+      exitDialogOpen = false;
+    }
+  }
+
+  Future<void> _restartPuzzle() async {
+    if (resultRecording || controlDialogOpen) return;
+    controlDialogOpen = true;
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Restart this puzzle?'),
+          content: const Text(
+              'Your entries, notes, elapsed time, mistakes, and hints will be reset.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Restart'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted || resultRecording) return;
+
+      final createNewIdentity = gameOutcome != null || finished || gameOver;
+      _stopTimer();
+      setState(() {
+        board = initial.map(List<int>.of).toList();
+        notes = List.generate(
+            config.size, (_) => List.generate(config.size, (_) => <int>{}));
+        undoStack.clear();
+        redoStack.clear();
+        selected = null;
+        noteMode = false;
+        paused = false;
+        finished = false;
+        gameOver = false;
+        gameOutcome = null;
+        mistakes = 0;
+        hints = 0;
+        elapsed = 0;
+        if (createNewIdentity) gameId = null;
+      });
+      _startTimer();
+      await _saveWithFeedback();
+    } finally {
+      controlDialogOpen = false;
+    }
+  }
+
+  Future<void> _confirmAbandon() async {
+    if (!_activeGame || resultRecording || controlDialogOpen) return;
+    controlDialogOpen = true;
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Abandon this game?'),
+          content: const Text(
+              'This session will end and cannot be resumed. It will not be recorded as a win.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Keep Playing'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Abandon Game'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed == true && mounted) await _recordAbandonment();
+    } finally {
+      controlDialogOpen = false;
+    }
+  }
+
+  Future<void> _recordAbandonment() async {
+    if (!_activeGame || resultRecording) return;
+    final wasPaused = paused;
+    resultRecording = true;
+    setState(() => paused = true);
+    _stopTimer();
+    try {
+      await _save();
+      final id = gameId;
+      if (id == null) {
+        throw StateError('The game was not saved before abandonment.');
+      }
+      final recorded = await _repository.recordAbandonment(
+        gameId: id,
+        seconds: elapsed,
+        hints: hints,
+        mistakes: mistakes,
+        dailyDate: dailyDate,
+        payload: {
+          ..._serialize(),
+          'finished': true,
+          'outcome': 'abandoned',
+        },
+      );
+      final outcome =
+          recorded ? 'abandoned' : await _repository.gameOutcome(id);
+      if (outcome == null) {
+        throw StateError('The game outcome could not be confirmed.');
+      }
+      _stopTimer();
+      if (mounted) {
+        setState(() {
+          gameOutcome = outcome;
+          finished = true;
+          gameOver = false;
+          paused = true;
+        });
+        context.go('/');
+      }
+    } catch (error, stackTrace) {
+      if (mounted) {
+        setState(() => paused = wasPaused);
+      }
+      _reportPersistenceError(error, stackTrace);
+    } finally {
+      resultRecording = false;
+      if (mounted && !wasPaused && gameOutcome == null && !finished) {
+        _startTimer();
+      }
+    }
+  }
 
   String _entryConflictReason(int row, int column, int value) {
     for (var c = 0; c < config.size; c++) {
@@ -404,7 +687,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
     }
     resultRecording = true;
     try {
-      if (gameId == null || pendingGameInsert != null) await _save();
+      await _save();
       final id = gameId;
       if (id == null) {
         throw StateError('The game was not saved before winning.');
@@ -440,7 +723,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
     if (gameOutcome != null || resultRecording || !gameOver) return;
     resultRecording = true;
     try {
-      if (gameId == null || pendingGameInsert != null) await _save();
+      await _save();
       final id = gameId;
       if (id == null) throw StateError('The game was not saved before loss.');
       final recorded = await _repository.recordLoss(
@@ -510,6 +793,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
       redoStack.add(_snapshot());
       _restoreSnapshot(undoStack.removeLast());
     });
+    unawaited(_saveWithFeedback());
   }
 
   void _redo() {
@@ -518,6 +802,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
       undoStack.add(_snapshot());
       _restoreSnapshot(redoStack.removeLast());
     });
+    unawaited(_saveWithFeedback());
   }
 
   void _clear() {
@@ -552,7 +837,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
       return;
     }
     final evaluation = DifficultyEvaluator(config).evaluate(board);
-    for (final step in evaluation.techniques) {
+    for (var index = 0; index < evaluation.techniques.length; index++) {
+      final step = evaluation.techniques[index];
       final placement = step.placement;
       if (placement != null &&
           placement.$1 == row &&
@@ -562,13 +848,13 @@ class _GameScreenState extends ConsumerState<GameScreen>
           row,
           column,
           placement.$3,
-          'Logical hint for R${row + 1}C${column + 1}: ${step.technique.label}.',
+          evaluation.techniques.take(index + 1).toList(growable: false),
         );
         return;
       }
     }
     _showMessage(
-        'No direct logical placement is currently available for R${row + 1}C${column + 1}. Use Next logical hint to see another cell.');
+        'No direct logical placement is currently available for R${row + 1}C${column + 1}. Use Next logical step to see another cell.');
   }
 
   void _hintNext() {
@@ -577,7 +863,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
       return;
     }
     final evaluation = DifficultyEvaluator(config).evaluate(board);
-    for (final step in evaluation.techniques) {
+    for (var index = 0; index < evaluation.techniques.length; index++) {
+      final step = evaluation.techniques[index];
       final placement = step.placement;
       if (placement != null &&
           board[placement.$1][placement.$2] == 0 &&
@@ -589,32 +876,214 @@ class _GameScreenState extends ConsumerState<GameScreen>
           row,
           column,
           placement.$3,
-          'Logical hint for R${row + 1}C${column + 1}: ${step.technique.label}.',
+          evaluation.techniques.take(index + 1).toList(growable: false),
         );
         return;
       }
     }
-    for (var row = 0; row < config.size; row++) {
-      for (var column = 0; column < config.size; column++) {
-        if (board[row][column] == 0 &&
-            initial[row][column] == 0 &&
-            SudokuSolver(config)
-                .isAllowed(board, row, column, solution[row][column])) {
-          _applyHint(
-            row,
-            column,
-            solution[row][column],
-            'Solution reveal (not a logical deduction) for R${row + 1}C${column + 1}.',
-          );
-          return;
+    _showMessage(
+        'No logical placement is available with the supported techniques. Use Solution reveal to show a stored answer.');
+  }
+
+  void _solutionReveal() {
+    if (!_canEdit) {
+      _showMessage(
+          'Solution reveal is unavailable while the game is paused or over.');
+      return;
+    }
+    int? row;
+    int? column;
+    if (selected != null) {
+      row = selected! ~/ config.size;
+      column = selected! % config.size;
+      if (initial[row][column] != 0) {
+        _showMessage('That cell is a fixed clue.');
+        return;
+      }
+      if (board[row][column] != 0) {
+        _showMessage('That cell already has a value.');
+        return;
+      }
+    } else {
+      final solver = SudokuSolver(config);
+      for (var r = 0; r < config.size && row == null; r++) {
+        for (var c = 0; c < config.size; c++) {
+          if (board[r][c] == 0 &&
+              initial[r][c] == 0 &&
+              solver.isAllowed(board, r, c, solution[r][c])) {
+            row = r;
+            column = c;
+            break;
+          }
         }
       }
     }
-    _showMessage(
-        'No rule-valid logical or solution hint is available until current conflicts are resolved.');
+    if (row == null || column == null) {
+      _showMessage(
+          'No rule-valid empty solution cell can be revealed. Clear or correct conflicting entries first.');
+      return;
+    }
+    final value = solution[row][column];
+    if (!SudokuSolver(config).isAllowed(board, row, column, value)) {
+      _showMessage(
+          'The stored answer conflicts with an existing entry. Clear or correct the conflicting entry first.');
+      return;
+    }
+    final cell = 'R${row + 1}C${column + 1}';
+    _applyHint(
+      row,
+      column,
+      value,
+      const [],
+      reveal: TechniqueExplanation(
+        technique: 'Solution reveal',
+        target: 'Target: $cell',
+        candidateReferences: [
+          '$cell legal candidates: ${SudokuSolver(config).candidates(board, row, column).join(', ')}'
+        ],
+        reasoning: const [
+          'This value is read from the stored completed solution.',
+          'It is not a logical deduction from the visible candidates.'
+        ],
+        deduction: 'Reveal $value in $cell from the stored solution.',
+      ),
+    );
   }
 
-  void _applyHint(int row, int column, int value, String explanation) {
+  Future<void> _showLogicalExplanation(List<TechniqueStep> steps) async {
+    final explanations = steps
+        .map((step) => TechniqueExplanation.fromStep(step, config))
+        .toList(growable: false);
+    final hasIntermediatePlacement = steps.length > 1 &&
+        steps.take(steps.length - 1).any((step) => step.placement != null);
+    await _showExplanationSheet(
+      title: 'Logical hint explanation',
+      note: hasIntermediatePlacement
+          ? 'Steps are shown in solver order. The app enters only the final target cell; earlier placements explain the logical path.'
+          : null,
+      explanations: explanations,
+    );
+  }
+
+  Future<void> _showExplanationSheet({
+    required String title,
+    required List<TechniqueExplanation> explanations,
+    String? note,
+  }) async {
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: FractionallySizedBox(
+          heightFactor: .78,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(title,
+                          style: Theme.of(context).textTheme.titleLarge),
+                    ),
+                    IconButton(
+                      tooltip: 'Close explanation',
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
+                ),
+              ),
+              if (note != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                  child:
+                      Text(note, style: Theme.of(context).textTheme.bodySmall),
+                ),
+              Expanded(
+                child: ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                  itemCount: explanations.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 8),
+                  itemBuilder: (context, index) {
+                    final explanation = explanations[index];
+                    return Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(explanation.technique,
+                                style: Theme.of(context).textTheme.titleMedium),
+                            const SizedBox(height: 4),
+                            Text(explanation.target),
+                            if (explanation.candidateReferences.isNotEmpty) ...[
+                              const SizedBox(height: 12),
+                              Text('Relevant candidates',
+                                  style:
+                                      Theme.of(context).textTheme.labelLarge),
+                              const SizedBox(height: 4),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                children: explanation.candidateReferences
+                                    .map((reference) => Chip(
+                                          label: Text(reference),
+                                          visualDensity: VisualDensity.compact,
+                                        ))
+                                    .toList(),
+                              ),
+                            ],
+                            const SizedBox(height: 12),
+                            Text('Reasoning',
+                                style: Theme.of(context).textTheme.labelLarge),
+                            for (var i = 0;
+                                i < explanation.reasoning.length;
+                                i++)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: Text(
+                                    '${i + 1}. ${explanation.reasoning[i]}'),
+                              ),
+                            const SizedBox(height: 12),
+                            Text('Deduction',
+                                style: Theme.of(context).textTheme.labelLarge),
+                            Text(explanation.deduction),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showHintThenComplete(
+      List<TechniqueStep> steps, bool shouldComplete) async {
+    await _showLogicalExplanation(steps);
+    if (shouldComplete && mounted) await _completeGame();
+  }
+
+  Future<void> _showRevealThenComplete(
+      TechniqueExplanation explanation, bool shouldComplete) async {
+    await _showExplanationSheet(
+      title: 'Solution reveal explanation',
+      explanations: [explanation],
+    );
+    if (shouldComplete && mounted) await _completeGame();
+  }
+
+  void _applyHint(
+      int row, int column, int value, List<TechniqueStep> reasoningSteps,
+      {TechniqueExplanation? reveal}) {
     if (!_canEdit || board[row][column] != 0 || initial[row][column] != 0) {
       return;
     }
@@ -623,18 +1092,23 @@ class _GameScreenState extends ConsumerState<GameScreen>
       return;
     }
     final before = _snapshot();
+    late final bool completed;
     setState(() {
       hints++;
       board[row][column] = value;
       notes[row][column].clear();
-      if (_isComplete()) {
+      completed = _isComplete();
+      if (completed) {
         finished = true;
-        timer?.cancel();
       }
       if (_snapshotDiffers(before)) _recordUndo(before);
     });
-    _showMessage(explanation);
-    if (finished) unawaited(_completeGame());
+    if (completed) _stopTimer();
+    if (reveal != null) {
+      unawaited(_showRevealThenComplete(reveal, completed));
+    } else {
+      unawaited(_showHintThenComplete(reasoningSteps, completed));
+    }
   }
 
   Future<void> _showWin() async {
@@ -655,17 +1129,55 @@ class _GameScreenState extends ConsumerState<GameScreen>
   String _time() =>
       '${(elapsed ~/ 60).toString().padLeft(2, '0')}:${(elapsed % 60).toString().padLeft(2, '0')}';
   @override
-  Widget build(BuildContext context) => Scaffold(
-      appBar: AppBar(title: Text(config.label), actions: [
+  Widget build(BuildContext context) => PopScope<Object?>(
+      canPop: !_activeGame,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _activeGame) unawaited(_requestExit());
+      },
+      child: Scaffold(
+      appBar: AppBar(
+          leading: BackButton(onPressed: () => unawaited(_requestExit())),
+          title: Text(config.label), actions: [
         IconButton(
             key: const ValueKey('pause-resume'),
             tooltip: paused ? 'Resume' : 'Pause',
-            onPressed: finished ? null : () => setState(() => paused = !paused),
+            onPressed: !_activeGame || resultRecording
+                ? null
+                : () {
+                    setState(() => paused = !paused);
+                    if (paused) {
+                      _stopTimer();
+                    } else {
+                      _startTimer();
+                    }
+                    unawaited(_saveWithFeedback());
+                  },
             icon: Icon(paused ? Icons.play_arrow : Icons.pause)),
         IconButton(
             tooltip: 'Save game',
             onPressed: _saveWithFeedback,
-            icon: const Icon(Icons.save_outlined))
+            icon: const Icon(Icons.save_outlined)),
+        PopupMenuButton<_GameMenuAction>(
+          tooltip: 'Game options',
+          onSelected: (action) {
+            if (action == _GameMenuAction.restart) {
+              unawaited(_restartPuzzle());
+            } else {
+              unawaited(_confirmAbandon());
+            }
+          },
+          itemBuilder: (context) => [
+            const PopupMenuItem(
+              value: _GameMenuAction.restart,
+              child: Text('Restart puzzle'),
+            ),
+            if (_activeGame)
+              const PopupMenuItem(
+                value: _GameMenuAction.abandon,
+                child: Text('Abandon game'),
+              ),
+          ],
+        ),
       ]),
       body: SafeArea(child: LayoutBuilder(builder: (context, constraints) {
         final boardWidth = constraints.maxWidth - 32;
@@ -727,7 +1239,10 @@ class _GameScreenState extends ConsumerState<GameScreen>
                                 label: const Text('Notes'),
                                 selected: noteMode,
                                 onSelected: _canEdit
-                                    ? (v) => setState(() => noteMode = v)
+                                    ? (v) {
+                                        setState(() => noteMode = v);
+                                        unawaited(_saveWithFeedback());
+                                      }
                                     : null),
                             IconButton(
                                 key: const ValueKey('hint-selected'),
@@ -736,16 +1251,21 @@ class _GameScreenState extends ConsumerState<GameScreen>
                                 icon: const Icon(Icons.lightbulb_outline)),
                             IconButton(
                                 key: const ValueKey('hint-next'),
-                                tooltip: 'Next logical hint',
+                                tooltip: 'Next logical step',
                                 onPressed: _hintNext,
-                                icon:
-                                    const Icon(Icons.tips_and_updates_outlined))
+                                icon: const Icon(
+                                    Icons.tips_and_updates_outlined)),
+                            IconButton(
+                                key: const ValueKey('hint-reveal'),
+                                tooltip: 'Solution reveal',
+                                onPressed: _solutionReveal,
+                                icon: const Icon(Icons.visibility_outlined))
                           ])),
                   const Spacer(),
                   _keypad(context),
                   const SizedBox(height: 12)
                 ])));
-      })));
+      }))));
   Widget _board() => Column(
       children: List.generate(
           config.size,
@@ -762,7 +1282,6 @@ class _GameScreenState extends ConsumerState<GameScreen>
             value != 0 &&
             value == board[selected! ~/ config.size][selected! % config.size];
     final conflict = _hasConflict(r, c);
-    final wrong = value != 0 && !isFixed && value != solution[r][c];
     final showMistakes = ref.watch(gameSettingsProvider).highlightMistakes;
     final thick = config.hasBoxes &&
         ((r % config.boxRows == config.boxRows - 1 && r < config.size - 1) ||
@@ -770,12 +1289,16 @@ class _GameScreenState extends ConsumerState<GameScreen>
                 c < config.size - 1));
     return InkWell(
         key: ValueKey('cell-$r-$c'),
-        onTap: () => setState(() => selected = r * config.size + c),
+        onTap: () {
+          if (!_canEdit) return;
+          setState(() => selected = r * config.size + c);
+          unawaited(_saveWithFeedback());
+        },
         child: Container(
             decoration: BoxDecoration(
                 color: sel
                     ? Theme.of(context).colorScheme.primaryContainer
-                    : showMistakes && (wrong || conflict)
+                    : showMistakes && conflict
                         ? Theme.of(context).colorScheme.errorContainer
                         : match
                             ? Theme.of(context).colorScheme.tertiaryContainer
@@ -798,8 +1321,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
                     style: TextStyle(
                         fontWeight:
                             isFixed ? FontWeight.bold : FontWeight.normal,
-                        color:
-                            wrong ? Theme.of(context).colorScheme.error : null,
+                        color: null,
                         fontSize: 22))));
   }
 

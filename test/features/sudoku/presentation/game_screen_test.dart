@@ -119,7 +119,7 @@ void main() {
   }
 
   group('Hints', () {
-    testWidgets('next logical hint identifies the placement it fills',
+    testWidgets('next logical step explains the placement it fills',
         (tester) async {
       final h = await _harness();
       final puzzle = _puzzle(SudokuConfig.classic, blanks: [(0, 0), (0, 1)]);
@@ -133,8 +133,11 @@ void main() {
       await _pumpGame(tester, h, puzzle);
       await tester.tap(find.byKey(const ValueKey('hint-next')));
       await tester.pumpAndSettle();
-      expect(find.text('Logical hint for R1C1: ${placement.technique.label}.'),
-          findsOneWidget);
+      expect(find.text('Logical hint explanation'), findsOneWidget);
+      expect(find.text(placement.technique.label), findsOneWidget);
+      expect(find.text('Target: R1C1'), findsOneWidget);
+      expect(find.text('Reasoning'), findsWidgets);
+      await _closeExplanation(tester);
       expect(_cell(tester, 0, 0, puzzle.solution[0][0]), findsOneWidget);
       expect(find.text('Hints 1'), findsOneWidget);
       expect(find.text('Mistakes 0'), findsOneWidget);
@@ -150,8 +153,10 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('hint-selected')));
       await tester.pumpAndSettle();
       expect(_cell(tester, 0, 1, puzzle.solution[0][1]), findsOneWidget);
+      expect(find.text('Target: R1C2'), findsOneWidget);
       expect(find.text('Hints 1'), findsOneWidget);
       expect(find.text('Mistakes 0'), findsOneWidget);
+      await _closeExplanation(tester);
       await tester.tap(find.byKey(const ValueKey('undo')));
       await tester.pump();
       expect(_cell(tester, 0, 1), findsNothing);
@@ -182,19 +187,26 @@ void main() {
       await _close(tester, h);
     });
 
-    testWidgets('general hint names its target and labels solution fallback',
+    testWidgets('solution reveal is separate and explicitly labeled',
         (tester) async {
       final h = await _harness();
       final puzzle = _puzzle(SudokuConfig.classic, retainAllClues: false);
       await _pumpGame(tester, h, puzzle);
       await tester.tap(find.byKey(const ValueKey('hint-next')));
       await tester.pumpAndSettle();
-      expect(find.textContaining('Solution reveal (not a logical deduction)'),
+      expect(find.textContaining('No logical placement is available'),
           findsOneWidget);
-      expect(find.textContaining('R1C1'), findsOneWidget);
+      expect(_cell(tester, 0, 0), findsNothing);
+      expect(find.text('Hints 0'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('hint-reveal')));
+      await tester.pumpAndSettle();
+      expect(find.text('Solution reveal explanation'), findsOneWidget);
+      expect(find.textContaining('not a logical deduction'), findsOneWidget);
+      expect(find.text('Target: R1C1'), findsOneWidget);
       expect(_cell(tester, 0, 0, puzzle.solution[0][0]), findsOneWidget);
       expect(find.text('Hints 1'), findsOneWidget);
       expect(find.text('Mistakes 0'), findsOneWidget);
+      await _closeExplanation(tester);
       await _close(tester, h);
     });
 
@@ -231,6 +243,9 @@ void main() {
       await _pumpGame(tester, h, puzzle);
       await _tapCell(tester, 0, 0);
       await tester.tap(find.byKey(const ValueKey('hint-selected')));
+      await tester.pumpAndSettle();
+      expect(find.text('Logical hint explanation'), findsOneWidget);
+      await _closeExplanation(tester);
       await tester.pumpAndSettle();
       expect(find.text('Puzzle complete!'), findsOneWidget);
       final stats = await h.repository.statistics();
@@ -715,4 +730,9 @@ Future<void> _close(WidgetTester tester, _Harness harness) async {
   await harness.db.close();
   tester.view.resetPhysicalSize();
   tester.view.resetDevicePixelRatio();
+}
+
+Future<void> _closeExplanation(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('Close explanation'));
+  await tester.pumpAndSettle();
 }

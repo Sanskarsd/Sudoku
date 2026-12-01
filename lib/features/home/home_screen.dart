@@ -109,14 +109,20 @@ class HomeScreen extends StatelessWidget {
         ),
       );
   Future<void> _resume(BuildContext context) async {
-    final game = await GameScreen.loadLatest();
-    if (!context.mounted) return;
-    if (game == null) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('No saved game yet.')));
-      return;
+    try {
+      final game = await GameScreen.loadLatest();
+      if (!context.mounted) return;
+      if (game == null) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('No saved game yet.')));
+        return;
+      }
+      context.push('/game', extra: game);
+    } catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not restore saved game: $error')));
     }
-    context.push('/game', extra: game);
   }
 }
 

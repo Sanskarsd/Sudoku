@@ -1,156 +1,467 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../app/design_tokens.dart';
+import '../../app/widgets/app_components.dart';
 import '../../data/database/local_database.dart';
 import '../../data/repositories/sudoku_repository.dart';
+import '../sudoku/domain/models/sudoku_config.dart';
 import '../sudoku/presentation/screens/game_screen.dart';
 
-class HomeScreen extends StatelessWidget {
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  final SudokuRepository _repository = SudokuRepository(LocalDatabase.instance);
+  late Future<_HomeData> _homeData;
+  SudokuMode _mode = SudokuMode.classic;
+  SudokuDifficulty _difficulty = SudokuDifficulty.easy;
+  bool _generating = false;
+  Object? _generationError;
+
+  @override
+  void initState() {
+    super.initState();
+    _homeData = _loadHomeData();
+  }
+
+  Future<_HomeData> _loadHomeData() async {
+    final today = DateTime.now();
+    final dateKey = _dateKey(today);
+    final results = await Future.wait<Object?>([
+      _repository.latest(),
+      _repository.progressSnapshot(),
+      _repository.dailyCompleted(dateKey),
+      _repository.activeDailyGame(dateKey),
+    ]);
+    return _HomeData(
+      activeGame: results[0] as Map<String, Object?>?,
+      statistics: results[1] as Map<String, Object?>,
+      dailyCompleted: results[2] as bool,
+      dailyInProgress: results[3] != null,
+      today: today,
+    );
+  }
+
+  void _refresh() => setState(() => _homeData = _loadHomeData());
+
+  Future<void> _continueGame() async {
+    try {
+      final game = await GameScreen.loadLatest();
+      if (!mounted) return;
+      if (game == null) {
+        _refresh();
+        _showMessage('There is no active game to continue.');
+        return;
+      }
+      await context.push('/game', extra: game);
+      if (mounted) _refresh();
+    } catch (error) {
+      if (!mounted) return;
+      _showMessage('Could not restore the saved game: $error');
+    }
+  }
+
+  Future<void> _openRoute(String route) async {
+    await context.push(route);
+    if (mounted) _refresh();
+  }
+
+  Future<void> _startGame() async {
+    setState(() {
+      _generating = true;
+      _generationError = null;
+    });
+    try {
+      final puzzle = await GameScreen.createPuzzle(
+        SudokuConfig.fromMode(_mode),
+        _difficulty,
+      );
+      if (!mounted) return;
+      await context.push('/game', extra: puzzle);
+      if (mounted) _refresh();
+    } catch (error) {
+      if (mounted) setState(() => _generationError = error);
+    } finally {
+      if (mounted) setState(() => _generating = false);
+    }
+  }
+
+  void _selectMode(SudokuMode mode) {
+    setState(() {
+      _mode = mode;
+      if (mode == SudokuMode.mini) _difficulty = SudokuDifficulty.easy;
+      _generationError = null;
+    });
+  }
+
+  void _showMessage(String message) => ScaffoldMessenger.of(context)
+      .showSnackBar(SnackBar(content: Text(message)));
+
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(
-          title: const Text('Sudoku Master'),
+          title: Row(
+            children: [
+              Icon(Icons.grid_on_rounded,
+                  color: Theme.of(context).colorScheme.primary),
+              const SizedBox(width: SudokuSpacing.sm),
+              const Text('Sudoku Master'),
+            ],
+          ),
           actions: [
             IconButton(
+              tooltip: 'Statistics',
+              onPressed: () => _openRoute('/statistics'),
+              icon: const Icon(Icons.insights_outlined),
+            ),
+            IconButton(
               tooltip: 'Settings',
-              onPressed: () => context.push('/settings'),
+              onPressed: () => _openRoute('/settings'),
               icon: const Icon(Icons.settings_outlined),
             ),
           ],
         ),
         body: SafeArea(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 560),
-              child: ListView(
-                padding: const EdgeInsets.all(24),
-                shrinkWrap: true,
-                children: [
-                  const SizedBox(height: 18),
-                  Icon(
-                    Icons.grid_on_rounded,
-                    size: 64,
-                    color: Theme.of(context).colorScheme.primary,
+          child: FutureBuilder<_HomeData>(
+            future: _homeData,
+            builder: (context, snapshot) {
+              if (snapshot.hasError) {
+                return _LoadError(
+                  error: snapshot.error!,
+                  onRetry: _refresh,
+                );
+              }
+              if (!snapshot.hasData) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              return Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    maxWidth: SudokuSizes.maximumContentWidth,
                   ),
-                  const SizedBox(height: 12),
-                  Text(
-                    'A little logic, every day.',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context)
-                        .textTheme
-                        .headlineMedium
-                        ?.copyWith(fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Play offline. Your progress stays on this device.',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.bodyLarge,
-                  ),
-                  const SizedBox(height: 32),
-                  FilledButton.icon(
-                    onPressed: () => context.push('/new-game'),
-                    icon: const Icon(Icons.play_arrow),
-                    label: const Text('New game'),
-                    style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.all(18),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  OutlinedButton.icon(
-                    onPressed: () => context.push('/daily'),
-                    icon: const Icon(Icons.today_outlined),
-                    label: const Text('Daily challenge'),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.all(16),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  OutlinedButton.icon(
-                    onPressed: () => _resume(context),
-                    icon: const Icon(Icons.restore),
-                    label: const Text('Resume saved game'),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.all(16),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  OutlinedButton.icon(
-                    onPressed: () => context.push('/saved-games'),
-                    icon: const Icon(Icons.bookmarks_outlined),
-                    label: const Text('Saved games'),
-                    style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.all(16)),
-                  ),
-                  const SizedBox(height: 12),
-                  OutlinedButton.icon(
-                    onPressed: () => context.push('/statistics'),
-                    icon: const Icon(Icons.insights_outlined),
-                    label: const Text('Statistics'),
-                    style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.all(16)),
-                  ),
-                  const SizedBox(height: 16),
-                  const Card(
-                    child: Padding(
-                      padding: EdgeInsets.all(16),
-                      child: Text(
-                        'Mini Sudoku is a simplified 3×3 Latin-square game: each row and column contains 1, 2, 3 exactly once. It has no boxes and limited difficulty variation.',
+                  child: ListView(
+                    padding: const EdgeInsets.all(SudokuSpacing.lg),
+                    children: [
+                      _intro(context),
+                      const SizedBox(height: SudokuSpacing.lg),
+                      _continueCard(context, snapshot.data!.activeGame),
+                      const SizedBox(height: SudokuSpacing.md),
+                      _newGameCard(context),
+                      const SizedBox(height: SudokuSpacing.md),
+                      _dailyCard(context, snapshot.data!),
+                      const SizedBox(height: SudokuSpacing.md),
+                      _statisticsCard(context, snapshot.data!.statistics),
+                      const SizedBox(height: SudokuSpacing.md),
+                      AppOutlinedButton(
+                        onPressed: () => _openRoute('/saved-games'),
+                        icon: Icons.bookmarks_outlined,
+                        child: const Text('Saved games'),
+                        expand: true,
                       ),
-                    ),
+                      const SizedBox(height: SudokuSpacing.xl),
+                    ],
                   ),
-                  const SizedBox(height: 8),
-                  const _StatsCard(),
-                ],
-              ),
-            ),
+                  ),
+              );
+            },
           ),
         ),
       );
-  Future<void> _resume(BuildContext context) async {
-    try {
-      final game = await GameScreen.loadLatest();
-      if (!context.mounted) return;
-      if (game == null) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('No saved game yet.')));
-        return;
-      }
-      context.push('/game', extra: game);
-    } catch (error) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not restore saved game: $error')));
-    }
-  }
-}
 
-class _StatsCard extends StatefulWidget {
-  const _StatsCard();
-  @override
-  State<_StatsCard> createState() => _StatsCardState();
-}
-
-class _StatsCardState extends State<_StatsCard> {
-  late final future = SudokuRepository(LocalDatabase.instance).statistics();
-  @override
-  Widget build(BuildContext context) => FutureBuilder<Map<String, Object?>>(
-        future: future,
-        builder: (context, snapshot) {
-          final stats = snapshot.data;
-          final played = stats?['games_played'] as int? ?? 0;
-          final wins = stats?['games_won'] as int? ?? 0;
-          final best = stats?['best_seconds'] as int?;
-          return Card(
-            child: ListTile(
-              leading: const Icon(Icons.insights),
-              title: const Text('Statistics'),
-              subtitle: Text(snapshot.hasError
-                  ? 'Statistics are unavailable on this device.'
-                  : '$wins wins · $played games${best == null ? '' : ' · best ${best ~/ 60}:${(best % 60).toString().padLeft(2, '0')}'}'),
+  Widget _intro(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: SudokuSpacing.sm),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('A little logic, every day.',
+                style: Theme.of(context).textTheme.headlineSmall),
+            const SizedBox(height: SudokuSpacing.xs),
+            Text(
+              'Play offline. Your progress stays on this device.',
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
             ),
-          );
-        },
+          ],
+        ),
+      );
+
+  Widget _continueCard(BuildContext context, Map<String, Object?>? game) {
+    if (game == null) {
+      return AppCard(
+        color: Theme.of(context).colorScheme.surfaceContainerLow,
+        child: Row(
+          children: [
+            Icon(Icons.hourglass_empty_rounded,
+                color: Theme.of(context).colorScheme.onSurfaceVariant),
+            const SizedBox(width: SudokuSpacing.md),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('No game in progress',
+                      style: Theme.of(context).textTheme.titleSmall),
+                  Text('Start a puzzle whenever you’re ready.',
+                      style: Theme.of(context).textTheme.bodySmall),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    final config = SudokuConfig.fromMode(
+      SudokuMode.values[game['mode']! as int],
+    );
+    final difficulty = SudokuDifficulty.values[game['difficulty']! as int];
+    return AppCard(
+      color: Theme.of(context).colorScheme.primaryContainer,
+      padding: EdgeInsets.zero,
+      child: ListTile(
+        key: const ValueKey('continue-game'),
+        contentPadding: const EdgeInsets.all(SudokuSpacing.lg),
+        leading: Icon(Icons.play_circle_fill_rounded,
+            size: 34, color: Theme.of(context).colorScheme.primary),
+        title: Text('Continue game',
+            style: Theme.of(context).textTheme.titleMedium),
+        subtitle: Text('${config.label} · ${_title(difficulty.name)}'),
+        trailing: const Icon(Icons.arrow_forward_rounded),
+        onTap: _continueGame,
+      ),
+    );
+  }
+
+  Widget _newGameCard(BuildContext context) => AppCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('New game', style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: SudokuSpacing.xs),
+            Text('Choose a board and difficulty.',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    )),
+            const SizedBox(height: SudokuSpacing.md),
+            Wrap(
+              spacing: SudokuSpacing.sm,
+              runSpacing: SudokuSpacing.xs,
+              children: const [
+                SudokuMode.classic,
+                SudokuMode.compact,
+                SudokuMode.mini,
+              ].map((mode) {
+                final label = switch (mode) {
+                  SudokuMode.mini => 'Mini',
+                  SudokuMode.compact => 'Compact',
+                  SudokuMode.classic => 'Classic',
+                };
+                return ChoiceChip(
+                  label: Text(label),
+                  selected: _mode == mode,
+                  onSelected: _generating ? null : (_) => _selectMode(mode),
+                );
+              }).toList(growable: false),
+            ),
+            if (_mode == SudokuMode.mini) ...[
+              const SizedBox(height: SudokuSpacing.sm),
+              Text(
+                'Mini is a simplified 3×3 game with row and column rules only. Easy is its only difficulty.',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+            const SizedBox(height: SudokuSpacing.md),
+            Wrap(
+              spacing: SudokuSpacing.xs,
+              runSpacing: SudokuSpacing.xs,
+              children: SudokuDifficulty.values.map((difficulty) {
+                final supported = _mode != SudokuMode.mini ||
+                    difficulty == SudokuDifficulty.easy;
+                return ChoiceChip(
+                  label: Text(_title(difficulty.name)),
+                  selected: _difficulty == difficulty,
+                  onSelected: !supported || _generating
+                      ? null
+                      : (_) => setState(() {
+                            _difficulty = difficulty;
+                            _generationError = null;
+                          }),
+                );
+              }).toList(growable: false),
+            ),
+            if (_generationError != null) ...[
+              const SizedBox(height: SudokuSpacing.sm),
+              Text(
+                'Could not create this puzzle: $_generationError',
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ],
+            const SizedBox(height: SudokuSpacing.lg),
+            AppFilledButton(
+              key: const ValueKey('start-home-game'),
+              onPressed: _generating ? null : _startGame,
+              icon: _generating ? null : Icons.play_arrow_rounded,
+              child: _generating
+                  ? const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                        SizedBox(width: SudokuSpacing.sm),
+                        Text('Preparing puzzle…'),
+                      ],
+                    )
+                  : const Text('Start game'),
+              expand: true,
+            ),
+          ],
+        ),
+      );
+
+  Widget _dailyCard(BuildContext context, _HomeData data) {
+    final status = data.dailyCompleted
+        ? 'Completed today'
+        : data.dailyInProgress
+            ? 'In progress · Continue today’s challenge'
+            : 'Today’s Classic · Easy puzzle';
+    final streak = (data.statistics['overall']! as Map<String, Object?>)
+        ['current_streak']! as int;
+    return AppCard(
+      color: Theme.of(context).colorScheme.tertiaryContainer,
+      padding: EdgeInsets.zero,
+      child: ListTile(
+        contentPadding: const EdgeInsets.all(SudokuSpacing.lg),
+        leading: Icon(
+          data.dailyCompleted ? Icons.task_alt_rounded : Icons.today_rounded,
+          color: Theme.of(context).colorScheme.tertiary,
+        ),
+        title: Text('Daily challenge',
+            style: Theme.of(context).textTheme.titleMedium),
+        subtitle: Text(
+          '$status\n${_dateLabel(data.today)} · $streak day streak',
+        ),
+        isThreeLine: true,
+        trailing: const Icon(Icons.arrow_forward_rounded),
+        onTap: () => _openRoute('/daily'),
+      ),
+    );
+  }
+
+  Widget _statisticsCard(
+      BuildContext context, Map<String, Object?> statistics) {
+    final overall = statistics['overall']! as Map<String, Object?>;
+    final played = overall['games_played']! as int;
+    final wins = overall['games_won']! as int;
+    final rate = (overall['win_rate']! as num).toDouble();
+    final best = overall['best_seconds'] as int?;
+    final bestLabel = best == null ? '—' : _duration(best);
+    return AppCard(
+      padding: const EdgeInsets.all(SudokuSpacing.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text('Your progress',
+                    style: Theme.of(context).textTheme.titleMedium),
+              ),
+              TextButton(
+                onPressed: () => _openRoute('/statistics'),
+                child: const Text('Details'),
+              ),
+            ],
+          ),
+          const SizedBox(height: SudokuSpacing.xs),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              _stat(context, 'Played', '$played'),
+              _stat(context, 'Win rate', '${(rate * 100).round()}%'),
+              _stat(context, 'Best', bestLabel),
+            ],
+          ),
+          const SizedBox(height: SudokuSpacing.xs),
+          Text('$wins wins recorded',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  )),
+        ],
+      ),
+    );
+  }
+
+  Widget _stat(BuildContext context, String label, String value) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(value, style: Theme.of(context).textTheme.titleMedium),
+          Text(label, style: Theme.of(context).textTheme.labelSmall),
+        ],
+      );
+
+  static String _title(String value) =>
+      '${value[0].toUpperCase()}${value.substring(1)}';
+
+  static String _duration(int seconds) =>
+      '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
+
+  static String _dateKey(DateTime date) =>
+      '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+
+  static String _dateLabel(DateTime date) =>
+      '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
+}
+
+class _HomeData {
+  const _HomeData({
+    required this.activeGame,
+    required this.statistics,
+    required this.dailyCompleted,
+    required this.dailyInProgress,
+    required this.today,
+  });
+
+  final Map<String, Object?>? activeGame;
+  final Map<String, Object?> statistics;
+  final bool dailyCompleted;
+  final bool dailyInProgress;
+  final DateTime today;
+}
+
+class _LoadError extends StatelessWidget {
+  const _LoadError({required this.error, required this.onRetry});
+
+  final Object error;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(SudokuSpacing.xl),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.cloud_off_outlined,
+                  color: Theme.of(context).colorScheme.error, size: 36),
+              const SizedBox(height: SudokuSpacing.md),
+              Text('Home data could not be loaded.',
+                  style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: SudokuSpacing.xs),
+              Text('$error', textAlign: TextAlign.center),
+              const SizedBox(height: SudokuSpacing.md),
+              AppOutlinedButton(
+                onPressed: onRetry,
+                icon: Icons.refresh_rounded,
+                child: const Text('Try again'),
+              ),
+            ],
+          ),
+        ),
       );
 }

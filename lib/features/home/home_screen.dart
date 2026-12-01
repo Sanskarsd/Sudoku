@@ -6,6 +6,7 @@ import '../../app/widgets/app_components.dart';
 import '../../data/database/local_database.dart';
 import '../../data/repositories/sudoku_repository.dart';
 import '../sudoku/domain/models/sudoku_config.dart';
+import '../sudoku/domain/models/sudoku_puzzle.dart';
 import '../sudoku/presentation/screens/game_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -16,12 +17,15 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
+  static bool _generationInFlight = false;
+
   final SudokuRepository _repository = SudokuRepository(LocalDatabase.instance);
   late Future<_HomeData> _homeData;
   SudokuMode _mode = SudokuMode.classic;
   SudokuDifficulty _difficulty = SudokuDifficulty.easy;
   bool _generating = false;
   Object? _generationError;
+  int _generationRequest = 0;
 
   @override
   void initState() {
@@ -37,6 +41,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _generationRequest++;
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -62,6 +67,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _refresh() => setState(() => _homeData = _loadHomeData());
 
   Future<void> _continueGame() async {
+    _cancelPuzzleGeneration();
     try {
       final game = await GameScreen.loadLatest();
       if (!mounted) return;
@@ -79,28 +85,60 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openRoute(String route) async {
+    _cancelPuzzleGeneration();
     await context.push(route);
     if (mounted) _refresh();
   }
 
   Future<void> _startGame() async {
+    if (_generating) return;
+    if (_generationInFlight) {
+      _showMessage('Puzzle preparation is finishing. Please try again shortly.');
+      return;
+    }
+    final request = ++_generationRequest;
+    final config = SudokuConfig.fromMode(_mode);
+    final requestedDifficulty = _difficulty;
+    _generationInFlight = true;
     setState(() {
       _generating = true;
       _generationError = null;
     });
+
+    late SudokuPuzzle puzzle;
+    Object? generationError;
     try {
-      final puzzle = await GameScreen.createPuzzle(
-        SudokuConfig.fromMode(_mode),
-        _difficulty,
-      );
-      if (!mounted) return;
+      puzzle = await GameScreen.createPuzzle(config, requestedDifficulty);
+    } catch (error) {
+      generationError = error;
+    } finally {
+      _generationInFlight = false;
+      if (mounted && request == _generationRequest) {
+        setState(() {
+          _generating = false;
+          _generationError = generationError;
+        });
+      }
+    }
+
+    if (!mounted || request != _generationRequest || generationError != null) {
+      return;
+    }
+    try {
       await context.push('/game', extra: puzzle);
       if (mounted) _refresh();
     } catch (error) {
-      if (mounted) setState(() => _generationError = error);
-    } finally {
-      if (mounted) setState(() => _generating = false);
+      if (mounted) _showMessage('Could not open the game: $error');
     }
+  }
+
+  void _cancelPuzzleGeneration() {
+    if (!_generating) return;
+    _generationRequest++;
+    setState(() {
+      _generating = false;
+      _generationError = null;
+    });
   }
 
   void _selectMode(SudokuMode mode) {
@@ -379,30 +417,69 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text('Your progress',
-                    style: Theme.of(context).textTheme.titleMedium),
-              ),
-              TextButton(
-                onPressed: () => _openRoute('/statistics'),
-                child: const Text('Details'),
-              ),
-            ],
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final compact = constraints.maxWidth < 230;
+              return Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Your progress',
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                  if (compact)
+                    IconButton(
+                      tooltip: 'Statistics details',
+                      onPressed: () => _openRoute('/statistics'),
+                      icon: const Icon(Icons.arrow_forward_rounded),
+                    )
+                  else
+                    SizedBox(
+                      width: 72,
+                      child: TextButton(
+                        onPressed: () => _openRoute('/statistics'),
+                        child: const Text('Details'),
+                      ),
+                    ),
+                ],
+              );
+            },
           ),
           const SizedBox(height: SudokuSpacing.xs),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              _stat(context, 'Played', '$played'),
-              _stat(
-                context,
-                'Win rate',
-                decisiveGames == 0 ? '—' : '${(rate * 100).round()}%',
-              ),
-              _stat(context, 'Best', bestLabel),
-            ],
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final columns = constraints.maxWidth >= 270 ? 3 : 2;
+              final spacing = SudokuSpacing.md;
+              final itemWidth = (constraints.maxWidth -
+                      spacing * (columns - 1)) /
+                  columns;
+              return Wrap(
+                spacing: spacing,
+                runSpacing: SudokuSpacing.sm,
+                children: [
+                  SizedBox(
+                    width: itemWidth,
+                    child: _stat(context, 'Played', '$played'),
+                  ),
+                  SizedBox(
+                    width: itemWidth,
+                    child: _stat(
+                      context,
+                      'Win rate',
+                      decisiveGames == 0 ? '—' : '${(rate * 100).round()}%',
+                    ),
+                  ),
+                  SizedBox(
+                    width: itemWidth,
+                    child: _stat(context, 'Best', bestLabel),
+                  ),
+                ],
+              );
+            },
           ),
           const SizedBox(height: SudokuSpacing.xs),
           Text('$wins wins recorded',
@@ -417,8 +494,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Widget _stat(BuildContext context, String label, String value) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(value, style: Theme.of(context).textTheme.titleMedium),
-          Text(label, style: Theme.of(context).textTheme.labelSmall),
+          Text(
+            value,
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          Text(
+            label,
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.labelSmall,
+          ),
         ],
       );
 

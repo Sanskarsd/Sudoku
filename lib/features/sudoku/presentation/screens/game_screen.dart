@@ -422,6 +422,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
       return;
     }
 
+    if (!noteMode && board[r][c] == value) return;
+
     final before = _snapshot();
     setState(() {
       if (noteMode) {
@@ -432,6 +434,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
         }
       } else {
         board[r][c] = value;
+        if (value != solution[r][c]) mistakes++;
         notes[r][c].clear();
         if (ref.read(gameSettingsProvider).automaticNotes) {
           for (var i = 0; i < config.size; i++) {
@@ -524,28 +527,30 @@ class _GameScreenState extends ConsumerState<GameScreen>
     }
   }
 
-  Future<void> _restartPuzzle() async {
+  Future<void> _restartPuzzle({bool confirm = true}) async {
     if (resultRecording || controlDialogOpen) return;
     controlDialogOpen = true;
     try {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Restart this puzzle?'),
-          content: const Text(
-              'Your entries, notes, elapsed time, mistakes, and hints will be reset.'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('Restart'),
-            ),
-          ],
-        ),
-      );
+      final confirmed = confirm
+          ? await showDialog<bool>(
+              context: context,
+              builder: (dialogContext) => AlertDialog(
+                title: const Text('Restart this puzzle?'),
+                content: const Text(
+                    'Your entries, notes, elapsed time, mistakes, and hints will be reset.'),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext, false),
+                    child: const Text('Cancel'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(dialogContext, true),
+                    child: const Text('Restart'),
+                  ),
+                ],
+              ),
+            )
+          : true;
       if (confirmed != true || !mounted || resultRecording) return;
 
       final createNewIdentity = gameOutcome != null || finished || gameOver;
@@ -565,7 +570,11 @@ class _GameScreenState extends ConsumerState<GameScreen>
         mistakes = 0;
         hints = 0;
         elapsed = 0;
-        if (createNewIdentity) gameId = null;
+        if (createNewIdentity) {
+          gameId = null;
+          // Replaying a terminal daily puzzle starts a regular game session.
+          dailyDate = null;
+        }
       });
       _startTimer();
       await _saveWithFeedback();
@@ -766,13 +775,13 @@ class _GameScreenState extends ConsumerState<GameScreen>
         won: false,
         configLabel: config.label,
         difficultyLabel: _title(difficulty.name),
-        time: _time(),
+        time: ref.read(gameSettingsProvider).timerEnabled ? _time() : 'Not tracked',
         hints: hints,
         mistakes: mistakes,
         message: 'You reached the $mistakes mistake limit.',
         onPlayAgain: () {
           Navigator.pop(context);
-          unawaited(_restartPuzzle());
+          unawaited(_restartPuzzle(confirm: false));
         },
         onHome: () {
           Navigator.pop(context);
@@ -1133,7 +1142,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
       final persisted = await _repository.progressSnapshot();
       final overall = persisted['overall']! as Map<String, Object?>;
       final bestSeconds = overall['best_seconds'] as int?;
-      personalBest = bestSeconds != null && bestSeconds == elapsed;
+      personalBest = elapsed > 0 && bestSeconds != null && bestSeconds == elapsed;
     } catch (error, stackTrace) {
       _reportPersistenceError(error, stackTrace);
     }
@@ -1145,14 +1154,14 @@ class _GameScreenState extends ConsumerState<GameScreen>
         won: true,
         configLabel: config.label,
         difficultyLabel: _title(difficulty.name),
-        time: _time(),
+        time: ref.read(gameSettingsProvider).timerEnabled ? _time() : 'Not tracked',
         hints: hints,
         mistakes: mistakes,
         personalBest: personalBest,
         message: 'Puzzle complete. Your result has been saved.',
         onPlayAgain: () {
           Navigator.pop(context);
-          unawaited(_restartPuzzle());
+          unawaited(_restartPuzzle(confirm: false));
         },
         onHome: () {
           Navigator.pop(context);

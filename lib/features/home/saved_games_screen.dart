@@ -47,7 +47,7 @@ class _SavedGamesScreenState extends State<SavedGamesScreen> {
                   final difficulty =
                       SudokuDifficulty.values[payload['difficulty']! as int];
                   return ListTile(
-                    leading: const Icon(Icons.grid_4x4),
+                    leading: const Icon(Icons.grid_on_rounded),
                     title: Text(
                         '${SudokuConfig.fromMode(mode).label} · ${difficulty.name}'),
                     subtitle: Text(

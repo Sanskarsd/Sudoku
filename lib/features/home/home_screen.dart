@@ -15,7 +15,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final SudokuRepository _repository = SudokuRepository(LocalDatabase.instance);
   late Future<_HomeData> _homeData;
   SudokuMode _mode = SudokuMode.classic;
@@ -26,7 +26,19 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _homeData = _loadHomeData();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) _refresh();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
   }
 
   Future<_HomeData> _loadHomeData() async {
@@ -358,6 +370,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final overall = statistics['overall']! as Map<String, Object?>;
     final played = overall['games_played']! as int;
     final wins = overall['games_won']! as int;
+    final decisiveGames = wins + (overall['games_lost']! as int);
     final rate = (overall['win_rate']! as num).toDouble();
     final best = overall['best_seconds'] as int?;
     final bestLabel = best == null ? '—' : _duration(best);
@@ -383,7 +396,11 @@ class _HomeScreenState extends State<HomeScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               _stat(context, 'Played', '$played'),
-              _stat(context, 'Win rate', '${(rate * 100).round()}%'),
+              _stat(
+                context,
+                'Win rate',
+                decisiveGames == 0 ? '—' : '${(rate * 100).round()}%',
+              ),
               _stat(context, 'Best', bestLabel),
             ],
           ),

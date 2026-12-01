@@ -12,18 +12,47 @@ class DailyChallengeScreen extends StatefulWidget {
   State<DailyChallengeScreen> createState() => _DailyChallengeScreenState();
 }
 
-class _DailyChallengeScreenState extends State<DailyChallengeScreen> {
-  late final DateTime today = DateTime.now();
-  late final String dateKey = _dateKey(today);
-  late final int seed = today.year * 10000 + today.month * 100 + today.day;
+class _DailyChallengeScreenState extends State<DailyChallengeScreen>
+    with WidgetsBindingObserver {
+  final SudokuRepository _repository = SudokuRepository(LocalDatabase.instance);
+  late DateTime today;
+  late String dateKey;
+  late int seed;
   late Future<bool> completed;
   bool busy = false;
 
   @override
   void initState() {
     super.initState();
-    completed =
-        SudokuRepository(LocalDatabase.instance).dailyCompleted(dateKey);
+    WidgetsBinding.instance.addObserver(this);
+    _updateDate(DateTime.now());
+    completed = _repository.dailyCompleted(dateKey);
+  }
+
+  void _updateDate(DateTime date) {
+    today = date;
+    dateKey = _dateKey(date);
+    seed = date.year * 10000 + date.month * 100 + date.day;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed || !mounted) return;
+    final now = DateTime.now();
+    if (_dateKey(now) != dateKey) {
+      setState(() {
+        _updateDate(now);
+        completed = _repository.dailyCompleted(dateKey);
+      });
+    } else {
+      setState(() => completed = _repository.dailyCompleted(dateKey));
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
   }
 
   @override
@@ -44,7 +73,7 @@ class _DailyChallengeScreenState extends State<DailyChallengeScreen> {
                 }
                 if (!snapshot.hasData) return const CircularProgressIndicator();
                 final isComplete = snapshot.data!;
-                return Padding(
+                return SingleChildScrollView(
                   padding: const EdgeInsets.all(24),
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
                     Icon(
@@ -87,14 +116,15 @@ class _DailyChallengeScreenState extends State<DailyChallengeScreen> {
       );
 
   Future<void> _start() async {
+    final challengeDate = dateKey;
+    final challengeSeed = seed;
     setState(() => busy = true);
     try {
-      final repository = SudokuRepository(LocalDatabase.instance);
-      if (await repository.dailyCompleted(dateKey)) {
+      if (await _repository.dailyCompleted(challengeDate)) {
         if (mounted) setState(() => completed = Future<bool>.value(true));
         return;
       }
-      final activeGame = await repository.activeDailyGame(dateKey);
+      final activeGame = await _repository.activeDailyGame(challengeDate);
       if (activeGame != null) {
         if (mounted) context.push('/game', extra: activeGame);
         return;
@@ -102,17 +132,24 @@ class _DailyChallengeScreenState extends State<DailyChallengeScreen> {
       final puzzle = await GameScreen.createPuzzle(
         SudokuConfig.classic,
         SudokuDifficulty.easy,
-        seed: seed,
+        seed: challengeSeed,
       );
       if (!mounted) return;
+      if (challengeDate != dateKey) {
+        setState(() => completed = _repository.dailyCompleted(dateKey));
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('The calendar date changed. Start today’s challenge again.')));
+        return;
+      }
       // A second daily screen may have created the session while this puzzle
       // was being generated. Reuse it rather than opening another challenge.
-      final concurrentlyCreated = await repository.activeDailyGame(dateKey);
+      final concurrentlyCreated =
+          await _repository.activeDailyGame(challengeDate);
       if (concurrentlyCreated != null) {
         if (mounted) context.push('/game', extra: concurrentlyCreated);
         return;
       }
-      context.push('/game', extra: GameLaunch(puzzle, dateKey));
+      context.push('/game', extra: GameLaunch(puzzle, challengeDate));
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context)

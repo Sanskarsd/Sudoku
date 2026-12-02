@@ -7,6 +7,37 @@ class SudokuRepository {
   SudokuRepository(this.database);
   final LocalDatabase database;
 
+  Future<void> clearSavedGames() async {
+    final db = await database.database;
+    await db.delete('games', where: 'completed = 0 AND outcome IS NULL');
+  }
+
+  Future<void> resetProgress() async {
+    final db = await database.database;
+    await db.transaction((txn) async {
+      await txn.delete('completion_records');
+      await txn.delete('games');
+      await txn.delete('daily_challenges');
+      await txn.update(
+        'stats',
+        {
+          'games_started': 0,
+          'games_played': 0,
+          'games_won': 0,
+          'games_lost': 0,
+          'best_seconds': null,
+          'total_seconds': 0,
+          'hints_used': 0,
+          'mistakes_made': 0,
+          'current_streak': 0,
+          'longest_streak': 0,
+          'last_completion_date': null,
+        },
+        where: 'id = 1',
+      );
+    });
+  }
+
   Future<int> save(Map<String, Object?> game, {int? id}) async {
     final db = await database.database;
     final now = DateTime.now().toIso8601String();
@@ -283,8 +314,7 @@ class SudokuRepository {
     var hints = 0;
     var mistakes = 0;
     final byMode = List.generate(3, (index) => _emptyBreakdown(index));
-    final byDifficulty =
-        List.generate(4, (index) => _emptyBreakdown(index));
+    final byDifficulty = List.generate(4, (index) => _emptyBreakdown(index));
     final completedDailyDates = <String>{};
 
     void countOutcome(Map<String, Object?> breakdown, String outcome) {
@@ -335,8 +365,8 @@ class SudokuRepository {
       columns: ['challenge_date'],
       where: 'completed = 1',
     );
-    completedDailyDates.addAll(
-        dailyRows.map((row) => row['challenge_date']! as String));
+    completedDailyDates
+        .addAll(dailyRows.map((row) => row['challenge_date']! as String));
 
     final wins = await db.query(
       'completion_records',

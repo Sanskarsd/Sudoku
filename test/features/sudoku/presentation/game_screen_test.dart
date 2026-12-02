@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:sudoku_master/app/widgets/app_components.dart';
+import 'package:sudoku_master/app/theme.dart';
 import 'package:sudoku_master/data/database/local_database.dart';
 import 'package:sudoku_master/data/migrations/database_migrations.dart';
 import 'package:sudoku_master/data/repositories/sudoku_repository.dart';
@@ -26,10 +28,12 @@ void main() {
       testWidgets('accepts a correct rule-valid entry without a mistake',
           (tester) async {
         final h = await _harness();
-        await _pumpGame(tester, h, _puzzle(config, retainAllClues: false));
-        await _enter(tester, 0, 0, _puzzleSolutionDigit(tester, 0, 0));
-        expect(_cell(tester, 0, 0), findsOneWidget);
-        expect(find.text('Mistakes 0'), findsOneWidget);
+        final puzzle = _puzzle(config, retainAllClues: false);
+        await _pumpGame(tester, h, puzzle);
+        final correct = _puzzleSolutionDigit(tester, 0, 0);
+        await _enter(tester, 0, 0, correct);
+        expect(_cell(tester, 0, 0, correct), findsOneWidget);
+        expect(_statusValue('Mistakes', 0), findsOneWidget);
         await _close(tester, h);
       });
 
@@ -42,7 +46,7 @@ void main() {
             config.digits.firstWhere((digit) => digit != puzzle.solution[0][0]);
         await _enter(tester, 0, 0, wrong);
         expect(_cell(tester, 0, 0, wrong), findsOneWidget);
-        expect(find.text('Mistakes 1'), findsOneWidget);
+        expect(_statusValue('Mistakes', 1), findsOneWidget);
         await _close(tester, h);
       });
 
@@ -57,27 +61,35 @@ void main() {
         await _enter(tester, 0, 0, wrong);
         await _enter(tester, 0, 0, puzzle.solution[0][0]);
         expect(_cell(tester, 0, 0, puzzle.solution[0][0]), findsOneWidget);
-        expect(find.text('Mistakes 1'), findsOneWidget);
+        expect(_statusValue('Mistakes', 1), findsOneWidget);
         await _close(tester, h);
       });
 
       testWidgets('rejects a duplicate row entry without changing the cell',
           (tester) async {
         final h = await _harness();
-        final puzzle = _puzzle(config, blanks: [(0, 0)]);
+        final puzzle = _puzzle(
+          config,
+          retainAllClues: false,
+          clues: [(0, 1)],
+        );
         await _pumpGame(tester, h, puzzle);
         await _enter(tester, 0, 0, puzzle.solution[0][1]);
         expect(find.text('That number already appears in this row.'),
             findsOneWidget);
         expect(_cell(tester, 0, 0), findsNothing);
-        expect(find.text('Mistakes 0'), findsOneWidget);
+        expect(_statusValue('Mistakes', 0), findsOneWidget);
         await _close(tester, h);
       });
 
       testWidgets('rejects a duplicate column entry without changing the cell',
           (tester) async {
         final h = await _harness();
-        final puzzle = _puzzle(config, blanks: [(0, 0)]);
+        final puzzle = _puzzle(
+          config,
+          retainAllClues: false,
+          clues: [(1, 0)],
+        );
         await _pumpGame(tester, h, puzzle);
         await _enter(tester, 0, 0, puzzle.solution[1][0]);
         expect(find.text('That number already appears in this column.'),
@@ -91,7 +103,11 @@ void main() {
       testWidgets('${config.label} rejects a duplicate box entry',
           (tester) async {
         final h = await _harness();
-        final puzzle = _puzzle(config, blanks: [(0, 0)]);
+        final puzzle = _puzzle(
+          config,
+          retainAllClues: false,
+          clues: [(1, 1)],
+        );
         await _pumpGame(tester, h, puzzle);
         await _enter(tester, 0, 0, puzzle.solution[1][1]);
         expect(find.text('That number already appears in this subgrid.'),
@@ -112,7 +128,7 @@ void main() {
         final digit = puzzle.solution[1][1];
         await _enter(tester, 0, 0, digit);
         expect(_cell(tester, 0, 0, digit), findsOneWidget);
-        expect(find.text('Mistakes 1'), findsOneWidget);
+        expect(_statusValue('Mistakes', 1), findsOneWidget);
         await _close(tester, h);
       });
     }
@@ -139,8 +155,8 @@ void main() {
       expect(find.text('Reasoning'), findsWidgets);
       await _closeExplanation(tester);
       expect(_cell(tester, 0, 0, puzzle.solution[0][0]), findsOneWidget);
-      expect(find.text('Hints 1'), findsOneWidget);
-      expect(find.text('Mistakes 0'), findsOneWidget);
+      expect(_statusValue('Hints', 1), findsOneWidget);
+      expect(_statusValue('Mistakes', 0), findsOneWidget);
       await _close(tester, h);
     });
 
@@ -154,17 +170,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(_cell(tester, 0, 1, puzzle.solution[0][1]), findsOneWidget);
       expect(find.text('Target: R1C2'), findsOneWidget);
-      expect(find.text('Hints 1'), findsOneWidget);
-      expect(find.text('Mistakes 0'), findsOneWidget);
+      expect(_statusValue('Hints', 1), findsOneWidget);
+      expect(_statusValue('Mistakes', 0), findsOneWidget);
       await _closeExplanation(tester);
       await tester.tap(find.byKey(const ValueKey('undo')));
       await tester.pump();
       expect(_cell(tester, 0, 1), findsNothing);
-      expect(find.text('Hints 0'), findsOneWidget);
+      expect(_statusValue('Hints', 0), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('redo')));
       await tester.pump();
       expect(_cell(tester, 0, 1, puzzle.solution[0][1]), findsOneWidget);
-      expect(find.text('Hints 1'), findsOneWidget);
+      expect(_statusValue('Hints', 1), findsOneWidget);
       await _close(tester, h);
     });
 
@@ -183,7 +199,7 @@ void main() {
           findsOneWidget);
       expect(_cell(tester, 0, 0), findsNothing);
       expect(_cell(tester, 0, 1), findsNothing);
-      expect(find.text('Hints 0'), findsOneWidget);
+      expect(_statusValue('Hints', 0), findsOneWidget);
       await _close(tester, h);
     });
 
@@ -197,15 +213,15 @@ void main() {
       expect(find.textContaining('No logical placement is available'),
           findsOneWidget);
       expect(_cell(tester, 0, 0), findsNothing);
-      expect(find.text('Hints 0'), findsOneWidget);
+      expect(_statusValue('Hints', 0), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('hint-reveal')));
       await tester.pumpAndSettle();
       expect(find.text('Solution reveal explanation'), findsOneWidget);
       expect(find.textContaining('not a logical deduction'), findsOneWidget);
       expect(find.text('Target: R1C1'), findsOneWidget);
       expect(_cell(tester, 0, 0, puzzle.solution[0][0]), findsOneWidget);
-      expect(find.text('Hints 1'), findsOneWidget);
-      expect(find.text('Mistakes 0'), findsOneWidget);
+      expect(_statusValue('Hints', 1), findsOneWidget);
+      expect(_statusValue('Mistakes', 0), findsOneWidget);
       await _closeExplanation(tester);
       await _close(tester, h);
     });
@@ -247,7 +263,7 @@ void main() {
       expect(find.text('Logical hint explanation'), findsOneWidget);
       await _closeExplanation(tester);
       await tester.pumpAndSettle();
-      expect(find.text('Puzzle complete!'), findsOneWidget);
+      expect(find.text('You won!'), findsOneWidget);
       final stats = await h.repository.statistics();
       expect(stats['games_won'], 1);
       expect(stats['games_lost'], 0);
@@ -265,15 +281,15 @@ void main() {
       final wrong = SudokuConfig.compact.digits
           .firstWhere((digit) => digit != puzzle.solution[0][0]);
       await _enter(tester, 0, 0, wrong);
-      expect(find.text('Mistakes 1'), findsOneWidget);
+      expect(_statusValue('Mistakes', 1), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('undo')));
       await tester.pump();
       expect(_cell(tester, 0, 0), findsNothing);
-      expect(find.text('Mistakes 0'), findsOneWidget);
+      expect(_statusValue('Mistakes', 0), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('redo')));
       await tester.pump();
       expect(_cell(tester, 0, 0, wrong), findsOneWidget);
-      expect(find.text('Mistakes 1'), findsOneWidget);
+      expect(_statusValue('Mistakes', 1), findsOneWidget);
       await _close(tester, h);
     });
 
@@ -287,13 +303,13 @@ void main() {
       await tester.pump();
       await tester.tap(find.byKey(const ValueKey('digit-1')));
       await tester.pump();
-      expect(_cell(tester, 0, 0, '1 '), findsOneWidget);
+      expect(find.byKey(const ValueKey('manual-note-0-0-1')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('undo')));
       await tester.pump();
-      expect(_cell(tester, 0, 0, '1 '), findsNothing);
+      expect(find.byKey(const ValueKey('manual-note-0-0-1')), findsNothing);
       await tester.tap(find.byKey(const ValueKey('redo')));
       await tester.pump();
-      expect(_cell(tester, 0, 0, '1 '), findsOneWidget);
+      expect(find.byKey(const ValueKey('manual-note-0-0-1')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('undo')));
       await tester.pump();
       await tester.tap(find.byKey(const ValueKey('digit-2')));
@@ -336,11 +352,16 @@ void main() {
 
       await tester.tap(find.byKey(const ValueKey('pause-resume')));
       await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('hint-selected')));
-      await tester.pumpAndSettle();
-      expect(
-          find.text('Hints are unavailable while the game is paused or over.'),
-          findsOneWidget);
+      for (final key in [
+        'hint-selected',
+        'hint-next',
+        'hint-reveal',
+      ]) {
+        expect(
+          tester.widget<AppOutlinedButton>(find.byKey(ValueKey(key))).onPressed,
+          isNull,
+        );
+      }
       expect(
           tester
               .widget<IconButton>(find.byKey(const ValueKey('undo')))
@@ -365,9 +386,7 @@ void main() {
       await _pumpGame(tester, h, puzzle);
       await _enter(tester, 0, 0, puzzle.solution[0][0]);
       await tester.pumpAndSettle();
-      expect(find.text('Puzzle complete!'), findsOneWidget);
-      await tester.tap(find.text('Done'));
-      await tester.pumpAndSettle();
+      expect(find.text('You won!'), findsOneWidget);
       expect(
           tester
               .widget<IconButton>(find.byKey(const ValueKey('undo')))
@@ -592,7 +611,7 @@ class _Harness {
 }
 
 Future<_Harness> _harness() async {
-  final db = await databaseFactoryFfi.openDatabase(
+  final db = await databaseFactoryFfiNoIsolate.openDatabase(
     inMemoryDatabasePath,
     options: OpenDatabaseOptions(
       version: 3,
@@ -671,11 +690,12 @@ Future<void> _pumpGame(
   String? dailyDate,
   GameSettings settings = const GameSettings(timerEnabled: false),
 }) async {
-  tester.view.physicalSize = const Size(900, 900);
+  tester.view.physicalSize = const Size(1200, 1400);
   tester.view.devicePixelRatio = 1;
   await tester.pumpWidget(ProviderScope(
     overrides: [gameSettingsProvider.overrideWith((ref) => settings)],
     child: MaterialApp(
+      theme: AppTheme.amoled(),
       home: GameScreen(
         puzzle: puzzle,
         dailyDate: dailyDate,
@@ -683,7 +703,8 @@ Future<void> _pumpGame(
       ),
     ),
   ));
-  await tester.pumpAndSettle();
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 500));
 }
 
 Future<void> _pumpRestoredGame(
@@ -691,7 +712,7 @@ Future<void> _pumpRestoredGame(
   _Harness harness,
   Map<String, Object?> payload,
 ) async {
-  tester.view.physicalSize = const Size(900, 900);
+  tester.view.physicalSize = const Size(1200, 1400);
   tester.view.devicePixelRatio = 1;
   await tester.pumpWidget(ProviderScope(
     overrides: [
@@ -699,11 +720,13 @@ Future<void> _pumpRestoredGame(
           .overrideWith((ref) => const GameSettings(timerEnabled: false)),
     ],
     child: MaterialApp(
+      theme: AppTheme.amoled(),
       home: GameScreen.restore({...payload, '_gameId': payload['_gameId']},
           repository: harness.repository),
     ),
   ));
-  await tester.pumpAndSettle();
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 500));
 }
 
 Future<void> _tapCell(WidgetTester tester, int row, int column) async {
@@ -714,7 +737,8 @@ Future<void> _tapCell(WidgetTester tester, int row, int column) async {
 Future<void> _enter(WidgetTester tester, int row, int column, int digit) async {
   await _tapCell(tester, row, column);
   await tester.tap(find.byKey(ValueKey('digit-$digit')));
-  await tester.pumpAndSettle();
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 500));
 }
 
 Finder _cell(WidgetTester tester, int row, int column, [Object? text]) =>
@@ -723,10 +747,19 @@ Finder _cell(WidgetTester tester, int row, int column, [Object? text]) =>
       matching: find.text(text?.toString() ?? ''),
     );
 
+Finder _statusValue(String label, int value) => find.descendant(
+      of: find
+          .ancestor(
+            of: find.text(label),
+            matching: find.byType(Row),
+          )
+          .first,
+      matching: find.text('$value'),
+    );
+
 Future<void> _close(WidgetTester tester, _Harness harness) async {
   await tester.pumpWidget(const SizedBox.shrink());
   await tester.pump();
-  await Future<void>.delayed(const Duration(milliseconds: 10));
   await harness.db.close();
   tester.view.resetPhysicalSize();
   tester.view.resetDevicePixelRatio();

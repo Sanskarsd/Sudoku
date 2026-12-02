@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import 'design_tokens.dart';
@@ -92,79 +93,41 @@ extension SudokuSemanticTheme on BuildContext {
 }
 
 class AppTheme {
-  static const _green = Color(0xff176b5c);
-  static const _greenLight = Color(0xff8cd6c4);
+  static const defaultAccentColor = Color(0xff80cbc4);
 
-  static ThemeData light() {
-    final colors = ColorScheme.fromSeed(
-      seedColor: _green,
-      brightness: Brightness.light,
-    ).copyWith(
-      primary: const Color(0xff176b5c),
-      onPrimary: Colors.white,
-      primaryContainer: const Color(0xffc9eee4),
-      onPrimaryContainer: const Color(0xff002019),
-      secondary: const Color(0xff50645d),
-      onSecondary: Colors.white,
-      secondaryContainer: const Color(0xffd4e8df),
-      onSecondaryContainer: const Color(0xff0d1f19),
-      tertiary: const Color(0xff595f88),
-      onTertiary: Colors.white,
-      tertiaryContainer: const Color(0xffe2e4ff),
-      onTertiaryContainer: const Color(0xff141a40),
-      error: const Color(0xffb3261e),
-      onError: Colors.white,
-      errorContainer: const Color(0xffffdad6),
-      onErrorContainer: const Color(0xff410002),
-      surface: const Color(0xfff7faf8),
-      onSurface: const Color(0xff191d1b),
-      surfaceContainerLow: const Color(0xfff0f4f1),
-      surfaceContainer: const Color(0xffe9efeb),
-      surfaceContainerHigh: const Color(0xffe4eae6),
-      surfaceContainerHighest: const Color(0xffdfe6e1),
-      onSurfaceVariant: const Color(0xff414a45),
-      outline: const Color(0xff727a75),
-      outlineVariant: const Color(0xffc2ccc6),
-    );
-    return _build(colors);
-  }
+  static ThemeData light({Color seedColor = defaultAccentColor}) => _build(
+        ColorScheme.fromSeed(
+          seedColor: seedColor,
+          brightness: Brightness.light,
+        ),
+      );
 
-  static ThemeData dark() {
-    final colors = ColorScheme.fromSeed(
-      seedColor: _greenLight,
-      brightness: Brightness.dark,
-    ).copyWith(
-      primary: const Color(0xff8cd6c4),
-      onPrimary: const Color(0xff00382e),
-      primaryContainer: const Color(0xff005143),
-      onPrimaryContainer: const Color(0xffb1f1dd),
-      secondary: const Color(0xffb6ccc2),
-      onSecondary: const Color(0xff22352e),
-      secondaryContainer: const Color(0xff384b44),
-      onSecondaryContainer: const Color(0xffd2e8de),
-      tertiary: const Color(0xffc1c4f5),
-      onTertiary: const Color(0xff292f56),
-      tertiaryContainer: const Color(0xff41466e),
-      onTertiaryContainer: const Color(0xffe1e0ff),
-      error: const Color(0xffffb4ab),
-      onError: const Color(0xff690005),
-      errorContainer: const Color(0xff93000a),
-      onErrorContainer: const Color(0xffffdad6),
-      surface: const Color(0xff101512),
-      onSurface: const Color(0xffe0e4e0),
-      surfaceContainerLow: const Color(0xff171d19),
-      surfaceContainer: const Color(0xff1c231f),
-      surfaceContainerHigh: const Color(0xff232b26),
-      surfaceContainerHighest: const Color(0xff29312d),
-      onSurfaceVariant: const Color(0xffc1cbc4),
-      outline: const Color(0xff89938d),
-      outlineVariant: const Color(0xff414a45),
-    );
-    return _build(colors);
-  }
+  static ThemeData dark({Color seedColor = defaultAccentColor}) => _build(
+        ColorScheme.fromSeed(
+          seedColor: seedColor,
+          brightness: Brightness.dark,
+        ),
+      );
+
+  static ThemeData amoled({Color seedColor = defaultAccentColor}) => _build(
+        ColorScheme.fromSeed(
+          seedColor: seedColor,
+          brightness: Brightness.dark,
+        ).copyWith(
+          surface: Colors.black,
+          surfaceContainerLowest: Colors.black,
+          surfaceContainerLow: const Color(0xff0a0a0a),
+          surfaceContainer: const Color(0xff111111),
+          surfaceContainerHigh: const Color(0xff1a1a1a),
+          surfaceContainerHighest: const Color(0xff242424),
+          outlineVariant: const Color(0xff343434),
+        ),
+      );
 
   static ThemeData _build(ColorScheme colors) {
-    final textTheme = Typography.material2021().black.copyWith(
+    final textTheme = Typography.material2021()
+        .black
+        .copyWith(
           displaySmall: const TextStyle(
               fontSize: 36, height: 1.12, fontWeight: FontWeight.w600),
           headlineMedium: const TextStyle(
@@ -179,7 +142,8 @@ class AppTheme {
           bodyMedium: const TextStyle(fontSize: 14, height: 1.45),
           labelLarge: const TextStyle(
               fontSize: 14, height: 1.3, fontWeight: FontWeight.w600),
-        ).apply(bodyColor: colors.onSurface, displayColor: colors.onSurface);
+        )
+        .apply(bodyColor: colors.onSurface, displayColor: colors.onSurface);
 
     return ThemeData(
       useMaterial3: true,
@@ -187,6 +151,15 @@ class AppTheme {
       textTheme: textTheme,
       scaffoldBackgroundColor: colors.surface,
       visualDensity: VisualDensity.standard,
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: FadeForwardsPageTransitionsBuilder(),
+          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.macOS: FadeForwardsPageTransitionsBuilder(),
+          TargetPlatform.windows: FadeForwardsPageTransitionsBuilder(),
+          TargetPlatform.linux: FadeForwardsPageTransitionsBuilder(),
+        },
+      ),
       appBarTheme: AppBarTheme(
         backgroundColor: colors.surface,
         foregroundColor: colors.onSurface,

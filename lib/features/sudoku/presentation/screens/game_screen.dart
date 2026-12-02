@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../app/design_tokens.dart';
 import '../../../../app/theme.dart';
@@ -134,11 +135,15 @@ class _GameScreenState extends ConsumerState<GameScreen>
   late SudokuDifficulty difficulty;
   int? selected;
   int mistakes = 0, hints = 0, elapsed = 0;
+  String developerOperation = 'Game initialized';
+  final developerEvents = <String>[];
   bool noteMode = false,
       paused = false,
       finished = false,
       gameOver = false,
       lifecycleActive = true;
+  bool gestureHintVisible = false;
+  Timer? gestureHintTimer;
   int? gameId;
   String? dailyDate;
   int? puzzleSeed;
@@ -199,8 +204,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
       mistakes = saved['mistakes']! as int;
       hints = saved['hints']! as int;
       gameOutcome = saved['outcome'] as String?;
-      gameOver = (saved['gameOver'] as bool? ?? false) ||
-          gameOutcome == 'lost';
+      gameOver = (saved['gameOver'] as bool? ?? false) || gameOutcome == 'lost';
       final wasFinished = saved['finished'] as bool? ?? false;
       finished =
           gameOutcome != null || gameOver || (wasFinished && _isComplete());
@@ -238,7 +242,14 @@ class _GameScreenState extends ConsumerState<GameScreen>
       notes = List.generate(
           config.size, (_) => List.generate(config.size, (_) => <int>{}));
     }
+    _recordDeveloperEvent('GAME_READY ${config.label} ${difficulty.name}');
     _startTimer();
+  }
+
+  void _recordDeveloperEvent(String message) {
+    developerOperation = message;
+    developerEvents.insert(0, '${_time()}  $message');
+    if (developerEvents.length > 30) developerEvents.removeLast();
   }
 
   void _startTimer() {
@@ -274,8 +285,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
   List<_GameSnapshot> _decodeHistory(Object? encoded) {
     if (encoded == null) return <_GameSnapshot>[];
     final history = (encoded as List)
-        .map((entry) => _GameSnapshot.fromJson(
-            Map<String, Object?>.from(entry as Map)))
+        .map((entry) =>
+            _GameSnapshot.fromJson(Map<String, Object?>.from(entry as Map)))
         .toList();
     return history.where((snapshot) {
       if (snapshot.board.length != config.size ||
@@ -395,9 +406,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _stopTimer();
-    if (gameOutcome == null &&
-        !resultRecording &&
-        !redirectingToSavedDaily) {
+    gestureHintTimer?.cancel();
+    if (gameOutcome == null && !resultRecording && !redirectingToSavedDaily) {
       unawaited(_save().catchError((Object error, StackTrace stackTrace) {
         _reportPersistenceError(error, stackTrace);
       }));
@@ -423,6 +433,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
     }
 
     if (!noteMode && board[r][c] == value) return;
+
+    _feedback();
 
     final before = _snapshot();
     setState(() {
@@ -469,6 +481,10 @@ class _GameScreenState extends ConsumerState<GameScreen>
           _stopTimer();
         }
       }
+      final cell = 'R${r + 1}C${c + 1}';
+      _recordDeveloperEvent(noteMode
+          ? 'NOTE_TOGGLED $value at $cell'
+          : 'PLACED $value at $cell (${value == solution[r][c] ? 'correct' : 'mistake'})');
       if (_snapshotDiffers(before)) _recordUndo(before);
     });
     if (gameOver) {
@@ -775,7 +791,9 @@ class _GameScreenState extends ConsumerState<GameScreen>
         won: false,
         configLabel: config.label,
         difficultyLabel: _title(difficulty.name),
-        time: ref.read(gameSettingsProvider).timerEnabled ? _time() : 'Not tracked',
+        time: ref.read(gameSettingsProvider).timerEnabled
+            ? _time()
+            : 'Not tracked',
         hints: hints,
         mistakes: mistakes,
         message: 'You reached the $mistakes mistake limit.',
@@ -820,6 +838,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
     setState(() {
       redoStack.add(_snapshot());
       _restoreSnapshot(undoStack.removeLast());
+      _recordDeveloperEvent('UNDO board snapshot restored');
     });
     unawaited(_saveWithFeedback());
   }
@@ -829,6 +848,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
     setState(() {
       undoStack.add(_snapshot());
       _restoreSnapshot(redoStack.removeLast());
+      _recordDeveloperEvent('REDO board snapshot restored');
     });
     unawaited(_saveWithFeedback());
   }
@@ -842,6 +862,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
     setState(() {
       board[r][c] = 0;
       notes[r][c].clear();
+      _recordDeveloperEvent('CLEARED R${r + 1}C${c + 1}');
       if (_snapshotDiffers(before)) _recordUndo(before);
     });
   }
@@ -1005,87 +1026,82 @@ class _GameScreenState extends ConsumerState<GameScreen>
       builder: (context) => SizedBox(
         height: MediaQuery.sizeOf(context).height * .72,
         child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(bottom: SudokuSpacing.md),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(title,
+                        style: Theme.of(context).textTheme.titleLarge),
+                  ),
+                  IconButton(
+                    tooltip: 'Close explanation',
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+            ),
+            if (note != null)
               Padding(
                 padding: const EdgeInsets.only(bottom: SudokuSpacing.md),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(title,
-                          style: Theme.of(context).textTheme.titleLarge),
-                    ),
-                    IconButton(
-                      tooltip: 'Close explanation',
-                      onPressed: () => Navigator.pop(context),
-                      icon: const Icon(Icons.close),
-                    ),
-                  ],
-                ),
+                child: Text(note, style: Theme.of(context).textTheme.bodySmall),
               ),
-              if (note != null)
-                Padding(
-                  padding:
-                      const EdgeInsets.only(bottom: SudokuSpacing.md),
-                  child:
-                      Text(note, style: Theme.of(context).textTheme.bodySmall),
-                ),
-              Expanded(
-                child: ListView.separated(
-                  padding: const EdgeInsets.only(bottom: SudokuSpacing.lg),
-                  itemCount: explanations.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 8),
-                  itemBuilder: (context, index) {
-                    final explanation = explanations[index];
-                    return AppCard(
-                      padding: const EdgeInsets.all(SudokuSpacing.lg),
-                      child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(explanation.technique,
-                                style: Theme.of(context).textTheme.titleMedium),
-                            const SizedBox(height: 4),
-                            Text(explanation.target),
-                            if (explanation.candidateReferences.isNotEmpty) ...[
-                              const SizedBox(height: 12),
-                              Text('Relevant candidates',
-                                  style:
-                                      Theme.of(context).textTheme.labelLarge),
-                              const SizedBox(height: 4),
-                              Wrap(
-                                spacing: 6,
-                                runSpacing: 4,
-                                children: explanation.candidateReferences
-                                    .map((reference) => Chip(
-                                          label: Text(reference),
-                                          visualDensity: VisualDensity.compact,
-                                        ))
-                                    .toList(),
-                              ),
-                            ],
-                            const SizedBox(height: 12),
-                            Text('Reasoning',
-                                style: Theme.of(context).textTheme.labelLarge),
-                            for (var i = 0;
-                                i < explanation.reasoning.length;
-                                i++)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 4),
-                                child: Text(
-                                    '${i + 1}. ${explanation.reasoning[i]}'),
-                              ),
-                            const SizedBox(height: 12),
-                            Text('Deduction',
-                                style: Theme.of(context).textTheme.labelLarge),
-                            Text(explanation.deduction),
-                          ],
-                        ),
-                    );
-                  },
-                ),
+            Expanded(
+              child: ListView.separated(
+                padding: const EdgeInsets.only(bottom: SudokuSpacing.lg),
+                itemCount: explanations.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 8),
+                itemBuilder: (context, index) {
+                  final explanation = explanations[index];
+                  return AppCard(
+                    padding: const EdgeInsets.all(SudokuSpacing.lg),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(explanation.technique,
+                            style: Theme.of(context).textTheme.titleMedium),
+                        const SizedBox(height: 4),
+                        Text(explanation.target),
+                        if (explanation.candidateReferences.isNotEmpty) ...[
+                          const SizedBox(height: 12),
+                          Text('Relevant candidates',
+                              style: Theme.of(context).textTheme.labelLarge),
+                          const SizedBox(height: 4),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: explanation.candidateReferences
+                                .map((reference) => Chip(
+                                      label: Text(reference),
+                                      visualDensity: VisualDensity.compact,
+                                    ))
+                                .toList(),
+                          ),
+                        ],
+                        const SizedBox(height: 12),
+                        Text('Reasoning',
+                            style: Theme.of(context).textTheme.labelLarge),
+                        for (var i = 0; i < explanation.reasoning.length; i++)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child:
+                                Text('${i + 1}. ${explanation.reasoning[i]}'),
+                          ),
+                        const SizedBox(height: 12),
+                        Text('Deduction',
+                            style: Theme.of(context).textTheme.labelLarge),
+                        Text(explanation.deduction),
+                      ],
+                    ),
+                  );
+                },
               ),
-            ],
-          ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1121,6 +1137,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
       hints++;
       board[row][column] = value;
       notes[row][column].clear();
+      _recordDeveloperEvent('HINT_PLACED $value at R${row + 1}C${column + 1}');
       completed = _isComplete();
       if (completed) {
         finished = true;
@@ -1142,7 +1159,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
       final persisted = await _repository.progressSnapshot();
       final overall = persisted['overall']! as Map<String, Object?>;
       final bestSeconds = overall['best_seconds'] as int?;
-      personalBest = elapsed > 0 && bestSeconds != null && bestSeconds == elapsed;
+      personalBest =
+          elapsed > 0 && bestSeconds != null && bestSeconds == elapsed;
     } catch (error, stackTrace) {
       _reportPersistenceError(error, stackTrace);
     }
@@ -1154,7 +1172,9 @@ class _GameScreenState extends ConsumerState<GameScreen>
         won: true,
         configLabel: config.label,
         difficultyLabel: _title(difficulty.name),
-        time: ref.read(gameSettingsProvider).timerEnabled ? _time() : 'Not tracked',
+        time: ref.read(gameSettingsProvider).timerEnabled
+            ? _time()
+            : 'Not tracked',
         hints: hints,
         mistakes: mistakes,
         personalBest: personalBest,
@@ -1183,7 +1203,10 @@ class _GameScreenState extends ConsumerState<GameScreen>
 
   void _togglePause() {
     if (!_activeGame || resultRecording) return;
-    setState(() => paused = !paused);
+    setState(() {
+      paused = !paused;
+      _recordDeveloperEvent(paused ? 'GAME_PAUSED' : 'GAME_RESUMED');
+    });
     if (paused) {
       _stopTimer();
     } else {
@@ -1193,140 +1216,126 @@ class _GameScreenState extends ConsumerState<GameScreen>
   }
 
   @override
-  Widget build(BuildContext context) => PopScope<Object?>(
-        canPop: !_activeGame,
-        onPopInvokedWithResult: (didPop, _) {
-          if (!didPop && _activeGame) unawaited(_requestExit());
-        },
-        child: Scaffold(
-          appBar: AppBar(
-            leading: BackButton(onPressed: () => unawaited(_requestExit())),
-            title: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(config.label),
-                Text(
-                  '${difficulty.name[0].toUpperCase()}${difficulty.name.substring(1)} difficulty',
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                ),
-              ],
-            ),
-            actions: [
-              _timerChip(context),
-              IconButton(
-                key: const ValueKey('pause-resume'),
-                tooltip: paused ? 'Resume' : 'Pause',
-                onPressed: !_activeGame || resultRecording ? null : _togglePause,
-                icon: Icon(paused ? Icons.play_arrow_rounded : Icons.pause_rounded),
-              ),
-              PopupMenuButton<_GameMenuAction>(
-                tooltip: 'Game options',
-                onSelected: (action) {
-                  if (action == _GameMenuAction.restart) {
-                    unawaited(_restartPuzzle());
-                  } else if (action == _GameMenuAction.save) {
-                    unawaited(_saveWithFeedback());
-                  } else {
-                    unawaited(_confirmAbandon());
-                  }
-                },
-                itemBuilder: (context) => [
-                  const PopupMenuItem(
-                    value: _GameMenuAction.restart,
-                    child: ListTile(
-                      leading: Icon(Icons.refresh_rounded),
-                      title: Text('Restart puzzle'),
-                      contentPadding: EdgeInsets.zero,
+  Widget build(BuildContext context) {
+    return PopScope<Object?>(
+      canPop: !_activeGame,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _activeGame) unawaited(_requestExit());
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          leading: BackButton(onPressed: () => unawaited(_requestExit())),
+          title: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(config.label),
+              Text(
+                '${difficulty.name[0].toUpperCase()}${difficulty.name.substring(1)} difficulty',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
-                  ),
-                  const PopupMenuItem(
-                    value: _GameMenuAction.save,
-                    child: ListTile(
-                      leading: Icon(Icons.save_outlined),
-                      title: Text('Save game'),
-                      contentPadding: EdgeInsets.zero,
-                    ),
-                  ),
-                  if (_activeGame)
-                    const PopupMenuItem(
-                      value: _GameMenuAction.abandon,
-                      child: ListTile(
-                        leading: Icon(Icons.exit_to_app_rounded),
-                        title: Text('Abandon game'),
-                        contentPadding: EdgeInsets.zero,
-                      ),
-                    ),
-                ],
               ),
             ],
           ),
-          body: SafeArea(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final contentWidth = (constraints.maxWidth -
-                        SudokuSpacing.lg * 2)
-                    .clamp(0.0, SudokuSizes.maximumContentWidth)
-                    .toDouble();
-                final desiredSide = math.max(
-                    220.0, constraints.maxHeight * 0.58);
-                final boardSide = math.min(contentWidth, desiredSide).toDouble();
-                return SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: SudokuSpacing.lg,
-                    vertical: SudokuSpacing.md,
+          actions: [
+            _timerChip(context),
+            IconButton(
+              key: const ValueKey('pause-resume'),
+              tooltip: paused ? 'Resume' : 'Pause',
+              onPressed: !_activeGame || resultRecording ? null : _togglePause,
+              icon:
+                  Icon(paused ? Icons.play_arrow_rounded : Icons.pause_rounded),
+            ),
+            PopupMenuButton<_GameMenuAction>(
+              tooltip: 'Game options',
+              onSelected: (action) {
+                if (action == _GameMenuAction.restart) {
+                  unawaited(_restartPuzzle());
+                } else if (action == _GameMenuAction.save) {
+                  unawaited(_saveWithFeedback());
+                } else {
+                  unawaited(_confirmAbandon());
+                }
+              },
+              itemBuilder: (context) => [
+                const PopupMenuItem(
+                  value: _GameMenuAction.restart,
+                  child: ListTile(
+                    leading: Icon(Icons.refresh_rounded),
+                    title: Text('Restart puzzle'),
+                    contentPadding: EdgeInsets.zero,
                   ),
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(maxWidth: contentWidth),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _statusPanel(context),
-                          const SizedBox(height: SudokuSpacing.md),
-                          SizedBox.square(
-                            dimension: boardSide,
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: Theme.of(context).colorScheme.surface,
-                                borderRadius: BorderRadius.circular(
-                                    SudokuRadii.compact),
-                                border: Border.all(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .outline,
-                                  width: SudokuBorders.regular,
-                                ),
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.all(
-                                    SudokuSizes.boardGutter),
-                                child: paused
-                                    ? _pausedBoard(context)
-                                    : _board(),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: SudokuSpacing.md),
-                          _actionToolbar(context),
-                          const SizedBox(height: SudokuSpacing.md),
-                          AppCard(
-                            padding: const EdgeInsets.all(SudokuSpacing.sm),
-                            child: _keypad(context),
-                          ),
-                          const SizedBox(height: SudokuSpacing.lg),
-                        ],
-                      ),
+                ),
+                const PopupMenuItem(
+                  value: _GameMenuAction.save,
+                  child: ListTile(
+                    leading: Icon(Icons.save_outlined),
+                    title: Text('Save game'),
+                    contentPadding: EdgeInsets.zero,
+                  ),
+                ),
+                if (_activeGame)
+                  const PopupMenuItem(
+                    value: _GameMenuAction.abandon,
+                    child: ListTile(
+                      leading: Icon(Icons.exit_to_app_rounded),
+                      title: Text('Abandon game'),
+                      contentPadding: EdgeInsets.zero,
                     ),
                   ),
-                );
-              },
+              ],
             ),
+          ],
+        ),
+        body: SafeArea(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final normalWidth = (constraints.maxWidth - SudokuSpacing.lg * 2)
+                  .clamp(0.0, SudokuSizes.maximumContentWidth)
+                  .toDouble();
+              final showDeveloper = _showDeveloperPanel(context);
+              final workspaceWidth =
+                  constraints.maxWidth - SudokuSpacing.lg * 2;
+              final railWidth = math.min(420.0, workspaceWidth * .32);
+              final mainWidth = workspaceWidth - railWidth - SudokuSpacing.lg;
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  SudokuSpacing.lg,
+                  SudokuSpacing.md,
+                  SudokuSpacing.lg,
+                  SudokuSpacing.sm,
+                ),
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: showDeveloper
+                      ? SizedBox(
+                          width: workspaceWidth,
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              SizedBox(
+                                  width: mainWidth,
+                                  child: _gameColumn(context, mainWidth)),
+                              const SizedBox(width: SudokuSpacing.lg),
+                              SizedBox(
+                                  width: railWidth,
+                                  child: _developerPanel(context)),
+                            ],
+                          ),
+                        )
+                      : ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: normalWidth),
+                          child: _gameColumn(context, normalWidth),
+                        ),
+                ),
+              );
+            },
           ),
         ),
-      );
+      ),
+    );
+  }
 
   Widget _timerChip(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
@@ -1354,6 +1363,57 @@ class _GameScreenState extends ConsumerState<GameScreen>
     );
   }
 
+  Widget _gameColumn(BuildContext context, double contentWidth) => Column(
+        children: [
+          _statusPanel(context),
+          const SizedBox(height: SudokuSpacing.sm),
+          Flexible(
+            fit: FlexFit.loose,
+            child: LayoutBuilder(
+              builder: (context, boardConstraints) {
+                final boardSide = math.min(
+                  contentWidth,
+                  boardConstraints.maxHeight,
+                );
+                return Align(
+                  alignment: Alignment.center,
+                  widthFactor: 1,
+                  heightFactor: 1,
+                  child: SizedBox.square(
+                    dimension: boardSide,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.surface,
+                        borderRadius:
+                            BorderRadius.circular(SudokuRadii.compact),
+                        border: Border.all(
+                          color: Theme.of(context).colorScheme.outline,
+                          width: SudokuBorders.regular,
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(SudokuSizes.boardGutter),
+                        child: paused ? _pausedBoard(context) : _board(),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: SudokuSpacing.sm),
+          _actionToolbar(context),
+          const SizedBox(height: SudokuSpacing.sm),
+          if (ref.watch(gameSettingsProvider).showNumberPad)
+            AppCard(
+              padding: const EdgeInsets.all(SudokuSpacing.sm),
+              child: _keypad(context),
+            )
+          else
+            _gestureEntry(context),
+        ],
+      );
+
   Widget _statusPanel(BuildContext context) => AppCard(
         padding: const EdgeInsets.symmetric(
           horizontal: SudokuSpacing.lg,
@@ -1369,6 +1429,126 @@ class _GameScreenState extends ConsumerState<GameScreen>
               color: Theme.of(context).colorScheme.outlineVariant,
             ),
             _statusValue(context, Icons.lightbulb_outline, 'Hints', hints),
+          ],
+        ),
+      );
+
+  bool _showDeveloperPanel(BuildContext context) {
+    final desktop = !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.macOS ||
+            defaultTargetPlatform == TargetPlatform.windows ||
+            defaultTargetPlatform == TargetPlatform.linux);
+    return desktop &&
+        MediaQuery.sizeOf(context).width >= 900 &&
+        ref.watch(gameSettingsProvider).developerMode;
+  }
+
+  Widget _developerPanel(BuildContext context) {
+    final filled =
+        board.expand((row) => row).where((value) => value != 0).length;
+    final selectedLabel = selected == null
+        ? 'none'
+        : 'R${selected! ~/ config.size + 1}C${selected! % config.size + 1}';
+    final candidates = selected == null ||
+            board[selected! ~/ config.size][selected! % config.size] != 0
+        ? const <int>[]
+        : SudokuSolver(config).candidates(
+            board, selected! ~/ config.size, selected! % config.size);
+    final phase = paused
+        ? 'paused'
+        : finished
+            ? 'complete'
+            : selected == null
+                ? 'waiting for cell selection'
+                : 'ready for input';
+    final noteCount = notes
+        .expand((row) => row)
+        .fold<int>(0, (total, cell) => total + cell.length);
+    final scheme = Theme.of(context).colorScheme;
+    return AppCard(
+      color: scheme.surfaceContainerLowest,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.terminal_rounded,
+                  color: Theme.of(context).colorScheme.primary),
+              const SizedBox(width: SudokuSpacing.sm),
+              Text('Developer mode',
+                  style: Theme.of(context).textTheme.titleMedium),
+              const Spacer(),
+              Text(phase, style: Theme.of(context).textTheme.labelSmall),
+            ],
+          ),
+          const SizedBox(height: SudokuSpacing.sm),
+          Text('LIVE OPERATION',
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: scheme.primary,
+                    letterSpacing: 1.2,
+                  )),
+          const SizedBox(height: SudokuSpacing.md),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(SudokuSpacing.sm),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainer,
+              borderRadius: BorderRadius.circular(SudokuRadii.control),
+            ),
+            child: Text(developerOperation,
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 12)),
+          ),
+          const SizedBox(height: SudokuSpacing.md),
+          Wrap(
+            spacing: SudokuSpacing.md,
+            runSpacing: SudokuSpacing.sm,
+            children: [
+              _devValue(
+                  context, 'Filled', '$filled/${config.size * config.size}'),
+              _devValue(context, 'Selected', selectedLabel),
+              _devValue(context, 'Legal values',
+                  candidates.isEmpty ? '—' : '{${candidates.join(', ')}}'),
+              _devValue(context, 'Notes', '$noteCount'),
+              _devValue(context, 'Undo / redo',
+                  '${undoStack.length} / ${redoStack.length}'),
+            ],
+          ),
+          const SizedBox(height: SudokuSpacing.md),
+          Text('EVENT STREAM',
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: scheme.primary,
+                    letterSpacing: 1.2,
+                  )),
+          const SizedBox(height: SudokuSpacing.xs),
+          SizedBox(
+            height: 220,
+            child: developerEvents.isEmpty
+                ? const Text('Waiting for runtime events…')
+                : ListView.separated(
+                    itemCount: developerEvents.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    itemBuilder: (context, index) => Padding(
+                      padding: const EdgeInsets.symmetric(
+                          vertical: SudokuSpacing.xs),
+                      child: Text(developerEvents[index],
+                          style: const TextStyle(
+                              fontFamily: 'monospace', fontSize: 11)),
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _devValue(BuildContext context, String label, String value) =>
+      SizedBox(
+        width: 112,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label, style: Theme.of(context).textTheme.labelSmall),
+            Text(value, overflow: TextOverflow.ellipsis),
           ],
         ),
       );
@@ -1403,8 +1583,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
             Icon(Icons.pause_circle_outline_rounded,
                 size: 48, color: Theme.of(context).colorScheme.primary),
             const SizedBox(height: SudokuSpacing.sm),
-            Text('Game paused',
-                style: Theme.of(context).textTheme.titleMedium),
+            Text('Game paused', style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: SudokuSpacing.md),
             FilledButton.tonalIcon(
               onPressed: _togglePause,
@@ -1498,8 +1677,53 @@ class _GameScreenState extends ConsumerState<GameScreen>
 
   void _selectCell(int row, int column) {
     if (!_canEdit) return;
-    setState(() => selected = row * config.size + column);
+    _feedback();
+    final hiddenPad = !ref.read(gameSettingsProvider).showNumberPad;
+    final isEmpty = initial[row][column] == 0 && board[row][column] == 0;
+    final candidates = isEmpty
+        ? SudokuSolver(config).candidates(board, row, column)
+        : const <int>[];
+    setState(() {
+      selected = row * config.size + column;
+      gestureHintVisible = hiddenPad && isEmpty;
+      _recordDeveloperEvent(
+          'CELL_SELECTED R${row + 1}C${column + 1} candidates=${candidates.isEmpty ? '—' : '{${candidates.join(', ')}}'}');
+    });
+    gestureHintTimer?.cancel();
+    if (hiddenPad && isEmpty) {
+      gestureHintTimer = Timer(const Duration(milliseconds: 2800), () {
+        if (mounted) setState(() => gestureHintVisible = false);
+      });
+    }
     unawaited(_saveWithFeedback());
+  }
+
+  Widget _gestureEntry(BuildContext context) {
+    final selectedIsEmpty = selected != null &&
+        initial[selected! ~/ config.size][selected! % config.size] == 0 &&
+        board[selected! ~/ config.size][selected! % config.size] == 0;
+    return SizedBox(
+      width: double.infinity,
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 240),
+        child: _GestureEntryPad(
+          key: ValueKey(selectedIsEmpty),
+          active: selectedIsEmpty,
+          animated: gestureHintVisible,
+          onDigit: _enter,
+        ),
+      ),
+    );
+  }
+
+  void _feedback() {
+    final settings = ref.read(gameSettingsProvider);
+    if (settings.hapticFeedback) {
+      unawaited(HapticFeedback.selectionClick());
+    }
+    if (settings.soundEffects) {
+      unawaited(SystemSound.play(SystemSoundType.click));
+    }
   }
 
   Widget _cell(int r, int c) {
@@ -1591,8 +1815,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
                       color: valueColor,
                       fontSize: valueSize,
                       height: 1,
-                      fontWeight:
-                          isFixed ? FontWeight.w700 : FontWeight.w500,
+                      fontWeight: isFixed ? FontWeight.w700 : FontWeight.w500,
                     ),
                   ),
           ),
@@ -1623,9 +1846,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
         final isManual = manual.contains(value);
         if (!displayed.contains(value)) return const SizedBox.shrink();
         return Tooltip(
-          message: isManual
-              ? 'Manual note $value'
-              : 'Calculated candidate $value',
+          message:
+              isManual ? 'Manual note $value' : 'Calculated candidate $value',
           child: Center(
             child: Text(
               '$value',
@@ -1683,56 +1905,268 @@ class _GameScreenState extends ConsumerState<GameScreen>
         : board[selected! ~/ config.size][selected! % config.size];
     return LayoutBuilder(
       builder: (context, constraints) {
-        final columns = switch (config.size) {
-          3 => 3,
-          6 => constraints.maxWidth >= 6 * SudokuSizes.minimumTouchTarget +
-                  5 * SudokuSpacing.xs
-              ? 6
-              : 3,
-          _ => constraints.maxWidth >= 9 * SudokuSizes.minimumTouchTarget +
-                  8 * SudokuSpacing.xs
-              ? 9
-              : 5,
-        };
+        // Keep the number pad a balanced matrix. A 5+4 wrap makes 1–9 look
+        // accidental on phones and leaves a large empty pocket below them.
+        const columns = 3;
+        final width = constraints.maxWidth > 420 ? 420.0 : constraints.maxWidth;
         final colors = Theme.of(context).colorScheme;
-        return GridView.count(
-          padding: EdgeInsets.zero,
-          crossAxisCount: columns,
-          mainAxisExtent: SudokuSizes.minimumTouchTarget,
-          mainAxisSpacing: SudokuSpacing.xs,
-          crossAxisSpacing: SudokuSpacing.xs,
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          children: digits.map((digit) {
-            final count = board.fold<int>(
-                0, (sum, row) => sum + row.where((value) => value == digit).length);
-            final selectedDigit = selectedValue == digit;
-            final completeDigit = count == config.size;
-            final style = selectedDigit
-                ? FilledButton.styleFrom(
-                    backgroundColor: colors.secondaryContainer,
-                    foregroundColor: colors.onSecondaryContainer,
-                  )
-                : completeDigit
+        return Center(
+          child: SizedBox(
+            width: width,
+            child: GridView.count(
+              padding: EdgeInsets.zero,
+              crossAxisCount: columns,
+              mainAxisExtent: 56,
+              mainAxisSpacing: SudokuSpacing.sm,
+              crossAxisSpacing: SudokuSpacing.sm,
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              children: digits.map((digit) {
+                final count = board.fold<int>(
+                    0,
+                    (sum, row) =>
+                        sum + row.where((value) => value == digit).length);
+                final selectedDigit = selectedValue == digit;
+                final completeDigit = count == config.size;
+                final style = selectedDigit
                     ? FilledButton.styleFrom(
-                        backgroundColor: colors.surfaceContainerHigh,
-                        foregroundColor: colors.onSurfaceVariant,
+                        backgroundColor: colors.secondaryContainer,
+                        foregroundColor: colors.onSecondaryContainer,
                       )
-                    : null;
-            return FilledButton.tonal(
-              key: ValueKey('digit-$digit'),
-              onPressed: _canEdit ? () => _enter(digit) : null,
-              style: style,
-              child: Text(
-                '$digit',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-            );
-          }).toList(growable: false),
+                    : completeDigit
+                        ? FilledButton.styleFrom(
+                            backgroundColor: colors.surfaceContainerHigh,
+                            foregroundColor: colors.onSurfaceVariant,
+                          )
+                        : null;
+                return FilledButton.tonal(
+                  key: ValueKey('digit-$digit'),
+                  onPressed:
+                      _canEdit && !completeDigit ? () => _enter(digit) : null,
+                  style: style,
+                  child: Text(
+                    '$digit',
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
+                );
+              }).toList(growable: false),
+            ),
+          ),
         );
       },
     );
   }
+}
+
+class _GestureEntryPad extends StatefulWidget {
+  const _GestureEntryPad({
+    super.key,
+    required this.active,
+    required this.animated,
+    required this.onDigit,
+  });
+
+  final bool active;
+  final bool animated;
+  final ValueChanged<int> onDigit;
+
+  @override
+  State<_GestureEntryPad> createState() => _GestureEntryPadState();
+}
+
+class _GestureEntryPadState extends State<_GestureEntryPad>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  );
+  Offset? _start;
+  Offset? _latest;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.animated) _pulse.repeat(reverse: true);
+  }
+
+  @override
+  void didUpdateWidget(covariant _GestureEntryPad oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.animated && !oldWidget.animated) {
+      _pulse.repeat(reverse: true);
+    } else if (!widget.animated && oldWidget.animated) {
+      _pulse.stop();
+      _pulse.value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  void _startDrag(DragStartDetails details) {
+    if (!widget.active) return;
+    _start = details.localPosition;
+    _latest = details.localPosition;
+  }
+
+  void _updateDrag(DragUpdateDetails details) {
+    if (_start != null) _latest = details.localPosition;
+  }
+
+  void _finishDrag(DragEndDetails details) {
+    final start = _start;
+    final latest = _latest;
+    _start = null;
+    _latest = null;
+    if (start == null || latest == null || !widget.active) return;
+    final delta = latest - start;
+    final distance = delta.distance;
+    if (distance < 22) {
+      widget.onDigit(5);
+      return;
+    }
+    final horizontal =
+        delta.dx.abs() < distance * .3 ? 0 : delta.dx.sign.toInt();
+    final vertical = delta.dy.abs() < distance * .3 ? 0 : delta.dy.sign.toInt();
+    final digit = (vertical + 1) * 3 + (horizontal + 1) + 1;
+    widget.onDigit(digit);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final accent = scheme.primary;
+    return Semantics(
+      label: widget.active
+          ? 'Swipe from 5 in eight directions to choose a number'
+          : 'Select an empty cell to use swipe entry',
+      child: AppCard(
+        padding: const EdgeInsets.symmetric(
+          horizontal: SudokuSpacing.md,
+          vertical: SudokuSpacing.sm,
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: SudokuSpacing.sm,
+                  vertical: SudokuSpacing.xs,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.swipe_rounded, color: accent),
+                        const SizedBox(width: SudokuSpacing.sm),
+                        Text(
+                          widget.active ? 'Swipe input' : 'Swipe entry ready',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: SudokuSpacing.xs),
+                    Text(
+                      widget.active
+                          ? 'Start on 5 and drag in any direction to choose a digit.'
+                          : 'Select an empty cell to activate the gesture pad.',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: SudokuSpacing.sm),
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanStart: _startDrag,
+              onPanUpdate: _updateDrag,
+              onPanEnd: _finishDrag,
+              child: SizedBox(
+                width: 148,
+                height: 112,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    if (widget.active) ...[
+                      _directionIcon(Icons.north_west_rounded,
+                          const Alignment(-.72, -.68), accent),
+                      _directionIcon(
+                          Icons.north_rounded, const Alignment(0, -.9), accent),
+                      _directionIcon(Icons.north_east_rounded,
+                          const Alignment(.72, -.68), accent),
+                      _directionIcon(
+                          Icons.west_rounded, const Alignment(-.9, 0), accent),
+                      _directionIcon(
+                          Icons.east_rounded, const Alignment(.9, 0), accent),
+                      _directionIcon(Icons.south_west_rounded,
+                          const Alignment(-.72, .68), accent),
+                      _directionIcon(
+                          Icons.south_rounded, const Alignment(0, .9), accent),
+                      _directionIcon(Icons.south_east_rounded,
+                          const Alignment(.72, .68), accent),
+                    ],
+                    AnimatedBuilder(
+                      animation: _pulse,
+                      builder: (context, child) => Transform.scale(
+                        scale: 1 + (_pulse.value * .08),
+                        child: child,
+                      ),
+                      child: Container(
+                        width: 58,
+                        height: 58,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: widget.active
+                              ? accent
+                              : scheme.surfaceContainerHigh,
+                          shape: BoxShape.circle,
+                          boxShadow: widget.active
+                              ? [
+                                  BoxShadow(
+                                    color: accent.withValues(alpha: .28),
+                                    blurRadius: 16,
+                                    spreadRadius: 2,
+                                  ),
+                                ]
+                              : null,
+                        ),
+                        child: Text(
+                          '5',
+                          style:
+                              Theme.of(context).textTheme.titleLarge?.copyWith(
+                                    color: widget.active
+                                        ? scheme.onPrimary
+                                        : scheme.onSurfaceVariant,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _directionIcon(IconData icon, Alignment alignment, Color color) =>
+      Align(
+        alignment: alignment,
+        child: Icon(icon, size: 18, color: color.withValues(alpha: .72)),
+      );
 }
 
 class _ResultDialog extends StatelessWidget {
@@ -1859,8 +2293,8 @@ class _ResultDialog extends StatelessWidget {
               AppFilledButton(
                 onPressed: onPlayAgain,
                 icon: Icons.replay_rounded,
-                child: const Text('Play again'),
                 expand: true,
+                child: const Text('Play again'),
               ),
               const SizedBox(height: SudokuSpacing.sm),
               Row(
@@ -1869,8 +2303,8 @@ class _ResultDialog extends StatelessWidget {
                     child: AppOutlinedButton(
                       onPressed: onHome,
                       icon: Icons.home_outlined,
-                      child: const Text('Home'),
                       expand: true,
+                      child: const Text('Home'),
                     ),
                   ),
                   const SizedBox(width: SudokuSpacing.sm),
@@ -1878,8 +2312,8 @@ class _ResultDialog extends StatelessWidget {
                     child: AppOutlinedButton(
                       onPressed: onStatistics,
                       icon: Icons.insights_outlined,
-                      child: const Text('Statistics'),
                       expand: true,
+                      child: const Text('Statistics'),
                     ),
                   ),
                 ],
@@ -1956,7 +2390,8 @@ class _ResultMetric extends StatelessWidget {
         child: Column(
           children: [
             Icon(icon,
-                size: 18, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                size: 18,
+                color: Theme.of(context).colorScheme.onSurfaceVariant),
             const SizedBox(height: SudokuSpacing.xs),
             Text(value, style: Theme.of(context).textTheme.titleMedium),
             Text(label, style: Theme.of(context).textTheme.labelSmall),

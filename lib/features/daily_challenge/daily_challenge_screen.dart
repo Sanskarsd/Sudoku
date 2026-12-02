@@ -138,7 +138,8 @@ class _DailyChallengeScreenState extends State<DailyChallengeScreen>
       if (challengeDate != dateKey) {
         setState(() => completed = _repository.dailyCompleted(dateKey));
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('The calendar date changed. Start today’s challenge again.')));
+            content: Text(
+                'The calendar date changed. Start today’s challenge again.')));
         return;
       }
       // A second daily screen may have created the session while this puzzle
@@ -149,6 +150,7 @@ class _DailyChallengeScreenState extends State<DailyChallengeScreen>
         if (mounted) context.push('/game', extra: concurrentlyCreated);
         return;
       }
+      if (!mounted) return;
       context.push('/game', extra: GameLaunch(puzzle, challengeDate));
     } catch (error) {
       if (mounted) {

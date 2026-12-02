@@ -78,19 +78,17 @@ class AppCard extends StatelessWidget {
     final content = Padding(padding: padding, child: child);
     return Card(
       margin: EdgeInsets.zero,
-      color: color,
+      color: color ?? scheme.surfaceContainer,
       elevation: elevation,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(SudokuRadii.card),
+        borderRadius: BorderRadius.circular(24),
         side: BorderSide(
-          color: scheme.outlineVariant,
+          color: scheme.outlineVariant.withValues(alpha: 0.72),
           width: SudokuBorders.hairline,
         ),
       ),
-      child: onTap == null
-          ? content
-          : InkWell(onTap: onTap, child: content),
+      child: onTap == null ? content : InkWell(onTap: onTap, child: content),
     );
   }
 }

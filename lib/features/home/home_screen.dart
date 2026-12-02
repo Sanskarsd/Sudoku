@@ -64,7 +64,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  void _refresh() => setState(() => _homeData = _loadHomeData());
+  void _refresh() => setState(() {
+        _homeData = _loadHomeData();
+      });
 
   Future<void> _continueGame() async {
     _cancelPuzzleGeneration();
@@ -93,7 +95,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _startGame() async {
     if (_generating) return;
     if (_generationInFlight) {
-      _showMessage('Puzzle preparation is finishing. Please try again shortly.');
+      _showMessage(
+          'Puzzle preparation is finishing. Please try again shortly.');
       return;
     }
     final request = ++_generationRequest;
@@ -155,12 +158,41 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(
+          toolbarHeight: 88,
           title: Row(
             children: [
-              Icon(Icons.grid_on_rounded,
-                  color: Theme.of(context).colorScheme.primary),
-              const SizedBox(width: SudokuSpacing.sm),
-              const Text('Sudoku Master'),
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: Theme.of(context)
+                      .colorScheme
+                      .primary
+                      .withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(SudokuRadii.control),
+                ),
+                child: Icon(Icons.grid_4x4_rounded,
+                    color: Theme.of(context).colorScheme.primary),
+              ),
+              const SizedBox(width: SudokuSpacing.md),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('Sudoku Master',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 12,
+                            letterSpacing: 1.8,
+                            fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 2),
+                    Text('Daily logic, beautifully simple',
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall),
+                  ],
+                ),
+              ),
             ],
           ),
           actions: [
@@ -189,34 +221,137 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               if (!snapshot.hasData) {
                 return const Center(child: CircularProgressIndicator());
               }
-              return Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(
-                    maxWidth: SudokuSizes.maximumContentWidth,
-                  ),
-                  child: ListView(
-                    padding: const EdgeInsets.all(SudokuSpacing.lg),
-                    children: [
-                      _intro(context),
-                      const SizedBox(height: SudokuSpacing.lg),
-                      _continueCard(context, snapshot.data!.activeGame),
-                      const SizedBox(height: SudokuSpacing.md),
-                      _newGameCard(context),
-                      const SizedBox(height: SudokuSpacing.md),
-                      _dailyCard(context, snapshot.data!),
-                      const SizedBox(height: SudokuSpacing.md),
-                      _statisticsCard(context, snapshot.data!.statistics),
-                      const SizedBox(height: SudokuSpacing.md),
-                      AppOutlinedButton(
-                        onPressed: () => _openRoute('/saved-games'),
-                        icon: Icons.bookmarks_outlined,
-                        child: const Text('Saved games'),
-                        expand: true,
+              return LayoutBuilder(
+                builder: (context, constraints) {
+                  final data = snapshot.data!;
+                  final wide = constraints.maxWidth >= 900;
+                  return Center(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: wide ? 1120 : SudokuSizes.maximumContentWidth,
                       ),
-                      const SizedBox(height: SudokuSpacing.xl),
-                    ],
-                  ),
-                  ),
+                      child: ListView(
+                        padding: const EdgeInsets.all(SudokuSpacing.lg),
+                        children: [
+                          _intro(context),
+                          const SizedBox(height: SudokuSpacing.lg),
+                          if (wide)
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      _continueCard(context, data.activeGame),
+                                      const SizedBox(height: SudokuSpacing.md),
+                                      _newGameCard(context),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: SudokuSpacing.lg),
+                                Expanded(
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      _dailyCard(context, data),
+                                      const SizedBox(height: SudokuSpacing.md),
+                                      _statisticsCard(context, data.statistics),
+                                      const SizedBox(height: SudokuSpacing.md),
+                                      AppOutlinedButton(
+                                        onPressed: () =>
+                                            _openRoute('/algorithm-lab'),
+                                        icon: Icons.account_tree_outlined,
+                                        expand: true,
+                                        child: const Text('Algorithm Lab'),
+                                      ),
+                                      const SizedBox(height: SudokuSpacing.md),
+                                      AppOutlinedButton(
+                                        onPressed: () =>
+                                            _openRoute('/custom-puzzle'),
+                                        icon: Icons.edit_square,
+                                        expand: true,
+                                        child: const Text('Custom Puzzle'),
+                                      ),
+                                      const SizedBox(height: SudokuSpacing.md),
+                                      AppOutlinedButton(
+                                        onPressed: () =>
+                                            _openRoute('/achievements'),
+                                        icon: Icons.emoji_events_outlined,
+                                        expand: true,
+                                        child: const Text('Achievements'),
+                                      ),
+                                      const SizedBox(height: SudokuSpacing.md),
+                                      AppOutlinedButton(
+                                        onPressed: () =>
+                                            _openRoute('/learning'),
+                                        icon: Icons.school_outlined,
+                                        expand: true,
+                                        child: const Text('Learning Mode'),
+                                      ),
+                                      const SizedBox(height: SudokuSpacing.md),
+                                      AppOutlinedButton(
+                                        onPressed: () =>
+                                            _openRoute('/saved-games'),
+                                        icon: Icons.bookmarks_outlined,
+                                        expand: true,
+                                        child: const Text('Saved games'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            )
+                          else ...[
+                            _continueCard(context, data.activeGame),
+                            const SizedBox(height: SudokuSpacing.md),
+                            _newGameCard(context),
+                            const SizedBox(height: SudokuSpacing.md),
+                            _dailyCard(context, data),
+                            const SizedBox(height: SudokuSpacing.md),
+                            _statisticsCard(context, data.statistics),
+                            const SizedBox(height: SudokuSpacing.md),
+                            AppOutlinedButton(
+                              onPressed: () => _openRoute('/algorithm-lab'),
+                              icon: Icons.account_tree_outlined,
+                              expand: true,
+                              child: const Text('Algorithm Lab'),
+                            ),
+                            const SizedBox(height: SudokuSpacing.md),
+                            AppOutlinedButton(
+                              onPressed: () => _openRoute('/custom-puzzle'),
+                              icon: Icons.edit_square,
+                              expand: true,
+                              child: const Text('Custom Puzzle'),
+                            ),
+                            const SizedBox(height: SudokuSpacing.md),
+                            AppOutlinedButton(
+                              onPressed: () => _openRoute('/achievements'),
+                              icon: Icons.emoji_events_outlined,
+                              expand: true,
+                              child: const Text('Achievements'),
+                            ),
+                            const SizedBox(height: SudokuSpacing.md),
+                            AppOutlinedButton(
+                              onPressed: () => _openRoute('/learning'),
+                              icon: Icons.school_outlined,
+                              expand: true,
+                              child: const Text('Learning Mode'),
+                            ),
+                            const SizedBox(height: SudokuSpacing.md),
+                            AppOutlinedButton(
+                              onPressed: () => _openRoute('/saved-games'),
+                              icon: Icons.bookmarks_outlined,
+                              expand: true,
+                              child: const Text('Saved games'),
+                            ),
+                          ],
+                          const SizedBox(height: SudokuSpacing.xl),
+                        ],
+                      ),
+                    ),
+                  );
+                },
               );
             },
           ),
@@ -224,20 +359,61 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       );
 
   Widget _intro(BuildContext context) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: SudokuSpacing.sm),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('A little logic, every day.',
-                style: Theme.of(context).textTheme.headlineSmall),
-            const SizedBox(height: SudokuSpacing.xs),
-            Text(
-              'Play offline. Your progress stays on this device.',
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
+        padding: EdgeInsets.zero,
+        child: TweenAnimationBuilder<double>(
+          tween: Tween(begin: 0.96, end: 1),
+          duration: const Duration(milliseconds: 550),
+          curve: Curves.easeOutCubic,
+          builder: (context, value, child) => Transform.scale(
+            scale: value,
+            alignment: Alignment.centerLeft,
+            child: child,
+          ),
+          child: Container(
+            padding: const EdgeInsets.all(SudokuSpacing.xl),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(24),
+              gradient: LinearGradient(
+                colors: [
+                  Theme.of(context).colorScheme.primaryContainer,
+                  Theme.of(context).colorScheme.surfaceContainerHigh,
+                ],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              border: Border.all(
+                color: Theme.of(context)
+                    .colorScheme
+                    .primary
+                    .withValues(alpha: 0.32),
+              ),
             ),
-          ],
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('A little logic, every day.',
+                          style: Theme.of(context).textTheme.headlineSmall),
+                      const SizedBox(height: SudokuSpacing.xs),
+                      Text(
+                        'Play offline. Your progress stays on this device.',
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant,
+                            ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: SudokuSpacing.md),
+                Icon(Icons.auto_awesome_rounded,
+                    size: 42, color: Theme.of(context).colorScheme.primary),
+              ],
+            ),
+          ),
         ),
       );
 
@@ -287,33 +463,39 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _newGameCard(BuildContext context) => AppCard(
+        padding: const EdgeInsets.all(SudokuSpacing.xl),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('New game', style: Theme.of(context).textTheme.titleLarge),
+            Row(
+              children: [
+                Expanded(
+                  child: Text('New game',
+                      style: Theme.of(context).textTheme.titleLarge),
+                ),
+                Icon(Icons.tune_rounded,
+                    color: Theme.of(context).colorScheme.primary),
+              ],
+            ),
             const SizedBox(height: SudokuSpacing.xs),
-            Text('Choose a board and difficulty.',
+            Text('Choose your board, then set the pace.',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                     )),
             const SizedBox(height: SudokuSpacing.md),
             Wrap(
               spacing: SudokuSpacing.sm,
-              runSpacing: SudokuSpacing.xs,
+              runSpacing: SudokuSpacing.sm,
               children: const [
                 SudokuMode.classic,
                 SudokuMode.compact,
                 SudokuMode.mini,
               ].map((mode) {
-                final label = switch (mode) {
-                  SudokuMode.mini => 'Mini',
-                  SudokuMode.compact => 'Compact',
-                  SudokuMode.classic => 'Classic',
-                };
-                return ChoiceChip(
-                  label: Text(label),
+                return _HomeModeTile(
+                  mode: mode,
                   selected: _mode == mode,
-                  onSelected: _generating ? null : (_) => _selectMode(mode),
+                  enabled: !_generating,
+                  onTap: () => _selectMode(mode),
                 );
               }).toList(growable: false),
             ),
@@ -331,15 +513,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               children: SudokuDifficulty.values.map((difficulty) {
                 final supported = _mode != SudokuMode.mini ||
                     difficulty == SudokuDifficulty.easy;
-                return ChoiceChip(
-                  label: Text(_title(difficulty.name)),
+                return _HomeDifficultyChip(
+                  label: _title(difficulty.name),
                   selected: _difficulty == difficulty,
-                  onSelected: !supported || _generating
-                      ? null
-                      : (_) => setState(() {
-                            _difficulty = difficulty;
-                            _generationError = null;
-                          }),
+                  enabled: supported && !_generating,
+                  onTap: () => setState(() {
+                    _difficulty = difficulty;
+                    _generationError = null;
+                  }),
                 );
               }).toList(growable: false),
             ),
@@ -355,6 +536,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               key: const ValueKey('start-home-game'),
               onPressed: _generating ? null : _startGame,
               icon: _generating ? null : Icons.play_arrow_rounded,
+              expand: true,
               child: _generating
                   ? const Row(
                       mainAxisAlignment: MainAxisAlignment.center,
@@ -368,7 +550,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       ],
                     )
                   : const Text('Start game'),
-              expand: true,
             ),
           ],
         ),
@@ -380,8 +561,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         : data.dailyInProgress
             ? 'In progress · Continue today’s challenge'
             : 'Today’s Classic · Easy puzzle';
-    final streak = (data.statistics['overall']! as Map<String, Object?>)
-        ['current_streak']! as int;
+    final streak = (data.statistics['overall']!
+        as Map<String, Object?>)['current_streak']! as int;
     return AppCard(
       color: Theme.of(context).colorScheme.tertiaryContainer,
       padding: EdgeInsets.zero,
@@ -454,9 +635,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             builder: (context, constraints) {
               final columns = constraints.maxWidth >= 270 ? 3 : 2;
               final spacing = SudokuSpacing.md;
-              final itemWidth = (constraints.maxWidth -
-                      spacing * (columns - 1)) /
-                  columns;
+              final itemWidth =
+                  (constraints.maxWidth - spacing * (columns - 1)) / columns;
               return Wrap(
                 spacing: spacing,
                 runSpacing: SudokuSpacing.sm,
@@ -522,6 +702,117 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   static String _dateLabel(DateTime date) =>
       '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
+}
+
+class _HomeModeTile extends StatelessWidget {
+  const _HomeModeTile({
+    required this.mode,
+    required this.selected,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final SudokuMode mode;
+  final bool selected;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final label = switch (mode) {
+      SudokuMode.mini => 'Mini',
+      SudokuMode.compact => 'Compact',
+      SudokuMode.classic => 'Classic',
+    };
+    final size = switch (mode) {
+      SudokuMode.mini => '3 × 3',
+      SudokuMode.compact => '6 × 6',
+      SudokuMode.classic => '9 × 9',
+    };
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: '$label $size',
+      child: InkWell(
+        onTap: enabled ? onTap : null,
+        borderRadius: BorderRadius.circular(SudokuRadii.control),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          width: 112,
+          padding: const EdgeInsets.all(SudokuSpacing.md),
+          decoration: BoxDecoration(
+            color:
+                selected ? scheme.primaryContainer : scheme.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(SudokuRadii.control),
+            border: Border.all(
+              color: selected ? scheme.primary : scheme.outlineVariant,
+              width: selected ? 1.5 : 1,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.grid_4x4_rounded,
+                  color: selected ? scheme.primary : scheme.onSurfaceVariant),
+              const SizedBox(height: SudokuSpacing.sm),
+              Text(label, style: Theme.of(context).textTheme.titleMedium),
+              Text(size,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      )),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HomeDifficultyChip extends StatelessWidget {
+  const _HomeDifficultyChip({
+    required this.label,
+    required this.selected,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return InkWell(
+      onTap: enabled ? onTap : null,
+      borderRadius: BorderRadius.circular(SudokuRadii.circular),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(
+            horizontal: SudokuSpacing.md, vertical: SudokuSpacing.sm),
+        decoration: BoxDecoration(
+          color: selected ? scheme.primary : Colors.transparent,
+          borderRadius: BorderRadius.circular(SudokuRadii.circular),
+          border: Border.all(
+            color: selected ? scheme.primary : scheme.outlineVariant,
+          ),
+        ),
+        child: Text(
+          label,
+          style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                color: selected
+                    ? scheme.onPrimary
+                    : enabled
+                        ? scheme.onSurface
+                        : scheme.onSurface.withValues(alpha: 0.38),
+              ),
+        ),
+      ),
+    );
+  }
 }
 
 class _HomeData {

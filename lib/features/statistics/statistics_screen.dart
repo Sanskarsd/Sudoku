@@ -1,5 +1,6 @@
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../app/design_tokens.dart';
 import '../../app/widgets/app_components.dart';
@@ -27,9 +28,53 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
 
   void _reload() => setState(() => data = _repository.progressSnapshot());
 
+  Future<void> _export() async {
+    try {
+      final snapshot = await _repository.progressSnapshot();
+      final overall = snapshot['overall']! as Map<String, Object?>;
+      final byMode =
+          (snapshot['by_mode']! as List).cast<Map<String, Object?>>();
+      final byDifficulty =
+          (snapshot['by_difficulty']! as List).cast<Map<String, Object?>>();
+      final lines = <String>['section,metric,value'];
+      for (final entry in overall.entries) {
+        lines.add('overall,${entry.key},${entry.value ?? ''}');
+      }
+      for (var index = 0; index < byMode.length; index++) {
+        for (final entry in byMode[index].entries) {
+          lines.add('mode_$index,${entry.key},${entry.value}');
+        }
+      }
+      for (var index = 0; index < byDifficulty.length; index++) {
+        for (final entry in byDifficulty[index].entries) {
+          lines.add('difficulty_$index,${entry.key},${entry.value}');
+        }
+      }
+      await Clipboard.setData(ClipboardData(text: lines.join('\n')));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Statistics CSV copied to clipboard.')),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not export statistics: $error')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Statistics')),
+        appBar: AppBar(
+          title: const Text('Statistics'),
+          actions: [
+            IconButton(
+              tooltip: 'Copy statistics CSV',
+              onPressed: _export,
+              icon: const Icon(Icons.file_download_outlined),
+            ),
+          ],
+        ),
         body: SafeArea(
           child: FutureBuilder<Map<String, Object?>>(
             future: data,
@@ -44,14 +89,14 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
               final result = snapshot.data!;
               final overall =
                   Map<String, Object?>.from(result['overall']! as Map);
-              final byMode = (result['by_mode']! as List)
-                  .cast<Map<String, Object?>>();
+              final byMode =
+                  (result['by_mode']! as List).cast<Map<String, Object?>>();
               final byDifficulty = (result['by_difficulty']! as List)
                   .cast<Map<String, Object?>>();
               final dailyDates =
                   (result['daily_dates']! as List).cast<String>();
-              final recentWins = (result['recent_wins']! as List)
-                  .cast<Map<String, Object?>>();
+              final recentWins =
+                  (result['recent_wins']! as List).cast<Map<String, Object?>>();
 
               return LayoutBuilder(
                 builder: (context, constraints) => Center(
@@ -69,7 +114,8 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                         _breakdownSection(
                           context,
                           title: 'By board size',
-                          subtitle: 'Outcomes across Mini, Compact and Classic.',
+                          subtitle:
+                              'Outcomes across Mini, Compact and Classic.',
                           rows: byMode,
                           labels: const ['Mini', 'Compact', 'Classic'],
                         ),
@@ -77,7 +123,8 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                         _breakdownSection(
                           context,
                           title: 'By difficulty',
-                          subtitle: 'Outcomes across all four difficulty levels.',
+                          subtitle:
+                              'Outcomes across all four difficulty levels.',
                           rows: byDifficulty,
                           labels: const ['Easy', 'Medium', 'Hard', 'Expert'],
                         ),
@@ -155,7 +202,8 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
         _duration(overall['best_seconds'] as int?),
         Icons.bolt_rounded,
       ),
-      _Metric('Hints used', '${overall['hints_used']}', Icons.lightbulb_outline),
+      _Metric(
+          'Hints used', '${overall['hints_used']}', Icons.lightbulb_outline),
       _Metric('Mistakes', '${overall['mistakes_made']}', Icons.error_outline),
     ];
     return Column(
@@ -171,8 +219,8 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                     ? 2
                     : 2;
             final spacing = SudokuSpacing.sm;
-            final width = (constraints.maxWidth - spacing * (columns - 1)) /
-                columns;
+            final width =
+                (constraints.maxWidth - spacing * (columns - 1)) / columns;
             return Wrap(
               spacing: spacing,
               runSpacing: spacing,
@@ -200,9 +248,11 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
               ),
-              _streakValue(context, 'Current', overall['current_streak']! as int),
+              _streakValue(
+                  context, 'Current', overall['current_streak']! as int),
               const SizedBox(width: SudokuSpacing.lg),
-              _streakValue(context, 'Longest', overall['longest_streak']! as int),
+              _streakValue(
+                  context, 'Longest', overall['longest_streak']! as int),
             ],
           ),
         ),
@@ -285,10 +335,10 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
         const SizedBox(height: SudokuSpacing.sm),
         if (wins == 0)
           const _EmptyState(
-                  icon: Icons.bar_chart_rounded,
-                  title: 'No wins to chart yet',
-                  message: 'Completed wins will appear here.',
-                )
+            icon: Icons.bar_chart_rounded,
+            title: 'No wins to chart yet',
+            message: 'Completed wins will appear here.',
+          )
         else
           AppCard(
             padding: const EdgeInsets.fromLTRB(
@@ -298,9 +348,9 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
               SudokuSpacing.sm,
             ),
             child: SizedBox(
-                  height: 210,
-                  child: _CategoryChart(rows: rows, labels: labels),
-                ),
+              height: 210,
+              child: _CategoryChart(rows: rows, labels: labels),
+            ),
           ),
       ],
     );
@@ -331,7 +381,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
       );
 
   Widget _recentSection(
-    BuildContext context, List<Map<String, Object?>> recentWins) =>
+          BuildContext context, List<Map<String, Object?>> recentWins) =>
       Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -378,8 +428,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
         style: Theme.of(context).textTheme.titleLarge,
       );
 
-  List<Map<String, Object?>> _chartRows(
-          List<Map<String, Object?>> breakdown) =>
+  List<Map<String, Object?>> _chartRows(List<Map<String, Object?>> breakdown) =>
       breakdown
           .map((row) => {
                 'category': row['category'],
@@ -447,8 +496,8 @@ class _OutcomeRow extends StatelessWidget {
           Row(
             children: [
               Expanded(
-                child: Text(label,
-                    style: Theme.of(context).textTheme.titleSmall),
+                child:
+                    Text(label, style: Theme.of(context).textTheme.titleSmall),
               ),
               Text('${row['played']} played',
                   style: Theme.of(context).textTheme.labelMedium),
@@ -459,11 +508,19 @@ class _OutcomeRow extends StatelessWidget {
             spacing: SudokuSpacing.xs,
             runSpacing: SudokuSpacing.xs,
             children: [
-              _CountPill(label: 'Won', count: row['won']! as int,
-                  foreground: colors.primary, background: colors.primaryContainer),
-              _CountPill(label: 'Lost', count: row['lost']! as int,
-                  foreground: colors.error, background: colors.errorContainer),
-              _CountPill(label: 'Abandoned', count: row['abandoned']! as int,
+              _CountPill(
+                  label: 'Won',
+                  count: row['won']! as int,
+                  foreground: colors.primary,
+                  background: colors.primaryContainer),
+              _CountPill(
+                  label: 'Lost',
+                  count: row['lost']! as int,
+                  foreground: colors.error,
+                  background: colors.errorContainer),
+              _CountPill(
+                  label: 'Abandoned',
+                  count: row['abandoned']! as int,
                   foreground: colors.onSurfaceVariant,
                   background: colors.surfaceContainerHigh),
             ],
@@ -674,9 +731,8 @@ class _DailyCalendar extends StatelessWidget {
                   : isPast
                       ? colors.surfaceContainerHigh
                       : null;
-              final foreground = completed
-                  ? colors.onPrimaryContainer
-                  : colors.onSurface;
+              final foreground =
+                  completed ? colors.onPrimaryContainer : colors.onSurface;
               final status = completed
                   ? 'daily challenge completed'
                   : isToday
@@ -828,8 +884,7 @@ class _EmptyState extends StatelessWidget {
         color: Theme.of(context).colorScheme.surfaceContainerLow,
         child: Row(
           children: [
-            Icon(icon,
-                size: 28, color: Theme.of(context).colorScheme.primary),
+            Icon(icon, size: 28, color: Theme.of(context).colorScheme.primary),
             const SizedBox(width: SudokuSpacing.md),
             Expanded(
               child: Column(
